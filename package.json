@@ -1,0 +1,9 @@
+{
+  "name": "personal-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "spike": "node --experimental-strip-types src/spike.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  }
+}
