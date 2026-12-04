@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import type { Mode } from './router.ts';
 
-export type TaskState = 'CREATED' | 'READY' | 'RUNNING' | 'VERIFYING' | 'SATISFIED' | 'AWAITING_USER' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED';
+export type TaskState = 'CREATED' | 'ROUTING' | 'READY' | 'RUNNING' | 'VERIFYING' | 'SATISFIED' | 'AWAITING_USER' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED';
 export type RunState = 'ACTIVE' | 'SATISFIED' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED';
-export type ReasonCode = 'started' | 'mock_completed' | 'mock_failed' | 'process_restart' | 'user_cancelled' | 'invalid_result' | 'no_progress' | 'retry_limit';
+export type ReasonCode = 'started' | 'mock_completed' | 'mock_failed' | 'mode1_completed' | 'process_restart' | 'user_cancelled' | 'invalid_result' | 'no_progress' | 'retry_limit' | 'mode_not_implemented' | 'worker_blocked';
 
 export const transitions: Record<TaskState, readonly TaskState[]> = {
-  CREATED: ['READY', 'FAILED', 'CANCELLED'],
+  CREATED: ['ROUTING', 'READY', 'FAILED', 'CANCELLED'],
+  ROUTING: ['READY', 'AWAITING_USER', 'FAILED', 'CANCELLED'],
   READY: ['RUNNING', 'AWAITING_USER', 'FAILED', 'CANCELLED'],
   RUNNING: ['VERIFYING', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
   VERIFYING: ['SATISFIED', 'RUNNING', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
@@ -27,7 +29,7 @@ export interface ExecutionEvent {
   runId: string | null;
   taskId: string | null;
   type: string;
-  source: 'engine' | 'mock' | 'human';
+  source: 'engine' | 'mock' | 'human' | 'codex';
   payload: Record<string, unknown>;
 }
 
@@ -41,6 +43,8 @@ export interface TaskRecord {
   workspacePath: string | null;
   candidateCommit: string | null;
   updatedAt: string;
+  selectedMode: Mode | null;
+  routingFrozen: boolean;
 }
 
 export interface MockTurnResult {

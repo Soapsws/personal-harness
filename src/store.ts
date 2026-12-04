@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertTransition, newId, type ExecutionEvent, type ReasonCode, type TaskRecord, type TaskState } from './core.ts';
 import type { HarnessConfig } from './config.ts';
+import type { ArtifactRef, Mode, RouteSelection, RoutingDecision } from './router.ts';
 
 const now = () => new Date().toISOString();
 const json = (value: unknown) => JSON.stringify(value);
@@ -48,9 +49,8 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 1) throw new Error(`unsupported database schema version ${version}`);
-    if (version === 1) return;
-    this.db.exec(`
+    if (version > 2) throw new Error(`unsupported database schema version ${version}`);
+    if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), parent_id TEXT REFERENCES tasks(id), state TEXT NOT NULL, phase TEXT NOT NULL, reason_code TEXT, attempt INTEGER NOT NULL DEFAULT 0, workspace_path TEXT, candidate_commit TEXT, updated_at TEXT NOT NULL);
@@ -70,6 +70,14 @@ export class Store {
       CREATE TABLE IF NOT EXISTS operations (project_id TEXT NOT NULL REFERENCES projects(id), request_key TEXT NOT NULL, operation TEXT NOT NULL, result_id TEXT NOT NULL, PRIMARY KEY(project_id, request_key));
       CREATE TABLE IF NOT EXISTS loop_counters (task_id TEXT NOT NULL REFERENCES tasks(id), loop_kind TEXT NOT NULL, retry_count INTEGER NOT NULL DEFAULT 0, no_progress_count INTEGER NOT NULL DEFAULT 0, reason_code TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(task_id, loop_kind));
       PRAGMA user_version = 1;
+    `);
+    if (version < 2) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS routing_decisions (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id), decision_json TEXT NOT NULL, selected_mode INTEGER NOT NULL CHECK(selected_mode BETWEEN 1 AND 4),
+        source TEXT NOT NULL, policy_json TEXT NOT NULL, owner_override INTEGER, rationale TEXT NOT NULL,
+        frozen INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      PRAGMA user_version = 2;
     `);
   }
 
@@ -96,19 +104,20 @@ export class Store {
     return row.repo_path;
   }
 
-  createRun(projectId: string, originalRequest: string, requestKey: string): { runId: string; taskId: string; reused: boolean } {
+  createRun(projectId: string, originalRequest: string, requestKey: string, phase = 'infrastructure_probe'): { runId: string; taskId: string; reused: boolean } {
     if (!originalRequest.trim() || !requestKey.trim()) throw new Error('request and idempotency key are required');
     return this.transaction(() => {
       const old = this.db.prepare('SELECT result_id FROM operations WHERE project_id = ? AND request_key = ?').get(projectId, requestKey) as any;
       if (old) {
         const prior = this.db.prepare('SELECT original_request FROM runs WHERE id = ?').get(old.result_id) as any;
-        if (prior.original_request !== originalRequest) throw new Error('idempotency key reused with different request');
+        const priorTask = this.db.prepare('SELECT phase FROM tasks WHERE run_id = ?').get(old.result_id) as any;
+        if (prior.original_request !== originalRequest || priorTask.phase !== phase) throw new Error('idempotency key reused with different request or workflow');
         const task = this.db.prepare('SELECT id FROM tasks WHERE run_id = ?').get(old.result_id) as any;
         return { runId: old.result_id, taskId: task.id, reused: true };
       }
       const runId = newId(), taskId = newId(), at = now();
       this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)').run(runId, projectId, originalRequest, 'ACTIVE', at, at);
-      this.db.prepare('INSERT INTO tasks (id, run_id, state, phase, updated_at) VALUES (?, ?, ?, ?, ?)').run(taskId, runId, 'CREATED', 'infrastructure_probe', at);
+      this.db.prepare('INSERT INTO tasks (id, run_id, state, phase, updated_at) VALUES (?, ?, ?, ?, ?)').run(taskId, runId, 'CREATED', phase, at);
       this.db.prepare('INSERT INTO operations VALUES (?, ?, ?, ?)').run(projectId, requestKey, 'create_run', runId);
       this.appendEvent(projectId, runId, taskId, 'run.created', 'engine', { requestKey });
       return { runId, taskId, reused: false };
@@ -118,8 +127,10 @@ export class Store {
   task(taskId: string): TaskRecord {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as any;
     if (!row) throw new Error(`unknown task ${taskId}`);
+    const routing = this.db.prepare('SELECT selected_mode, frozen FROM routing_decisions WHERE task_id = ?').get(taskId) as any;
     return { id: row.id, runId: row.run_id, state: row.state, phase: row.phase, reasonCode: row.reason_code,
-      attempt: row.attempt, workspacePath: row.workspace_path, candidateCommit: row.candidate_commit, updatedAt: row.updated_at };
+      attempt: row.attempt, workspacePath: row.workspace_path, candidateCommit: row.candidate_commit, updatedAt: row.updated_at,
+      selectedMode: routing?.selected_mode ?? null, routingFrozen: !!routing?.frozen };
   }
 
   run(runId: string) {
@@ -135,6 +146,10 @@ export class Store {
     return this.transaction(() => {
       const task = this.task(taskId);
       if (task.state !== expected) throw new Error(`state conflict: expected ${expected}, found ${task.state}`);
+      if (next === 'RUNNING' && task.phase === 'mode1') {
+        if (task.selectedMode !== 1) throw new Error('Mode 1 execution requires a selected Mode 1 route');
+        this.db.prepare('UPDATE routing_decisions SET frozen = 1, updated_at = ? WHERE task_id = ?').run(now(), taskId);
+      }
       this.db.prepare('UPDATE tasks SET state = ?, reason_code = ?, updated_at = ? WHERE id = ?').run(next, reasonCode, now(), taskId);
       const run = this.db.prepare('SELECT project_id FROM runs WHERE id = ?').get(task.runId) as any;
       this.appendEvent(run.project_id, task.runId, taskId, 'task.transition', 'engine', { from: expected, to: next, reasonCode });
@@ -165,9 +180,78 @@ export class Store {
   finishInvocation(id: string, status: string) {
     this.db.prepare('UPDATE invocations SET status = ?, completed_at = ? WHERE id = ?').run(status, now(), id);
   }
+  setInvocationSession(id: string, sessionId: string) {
+    this.db.prepare('UPDATE invocations SET session_id = ? WHERE id = ?').run(sessionId, id);
+  }
+  recordResourceSample(runId: string, sample: Record<string, unknown>) {
+    this.db.prepare('INSERT INTO resource_samples VALUES (?, ?, ?, ?)').run(newId(), runId, now(), json(sample));
+  }
+  requestUser(taskId: string, question: string) {
+    const id = newId();
+    this.db.prepare('INSERT INTO human_requests (id, task_id, status, question) VALUES (?, ?, ?, ?)').run(id, taskId, 'pending', question);
+    return id;
+  }
 
   setWorkspace(taskId: string, path: string) {
     this.db.prepare('UPDATE tasks SET workspace_path = ?, updated_at = ? WHERE id = ?').run(path, now(), taskId);
+  }
+
+  setCandidateCommit(taskId: string, commit: string) {
+    this.db.prepare('UPDATE tasks SET candidate_commit = ?, updated_at = ? WHERE id = ?').run(commit, now(), taskId);
+  }
+
+  artifactCatalog(projectId: string): Array<ArtifactRef & { title: string; kind: string }> {
+    return (this.db.prepare(`SELECT a.id, MAX(v.version) AS version, a.title, a.kind FROM artifacts a
+      JOIN artifact_versions v ON v.artifact_id=a.id WHERE a.project_id=? GROUP BY a.id ORDER BY a.created_at DESC LIMIT 100`).all(projectId) as any[])
+      .map(row => ({ id: row.id, version: row.version, title: row.title, kind: row.kind }));
+  }
+  validArtifact(projectId: string, ref: ArtifactRef): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM artifacts a JOIN artifact_versions v ON v.artifact_id=a.id
+      WHERE a.project_id=? AND a.id=? AND v.version=?`).get(projectId, ref.id, ref.version);
+  }
+
+  saveRouting(taskId: string, decision: RoutingDecision, selection: RouteSelection, ownerOverride: Mode | null = null) {
+    this.transaction(() => {
+      const task = this.task(taskId);
+      if (task.state !== 'ROUTING' || task.selectedMode !== null) throw new Error('routing decision may only be saved once before readiness');
+      const run = this.run(task.runId);
+      this.db.prepare(`INSERT INTO routing_decisions VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
+        .run(taskId, json(decision), selection.selectedMode, selection.source, json(selection.policy), ownerOverride, selection.rationale, now(), now());
+      for (const criterion of decision.acceptanceCriteria)
+        this.db.prepare('INSERT INTO acceptance_criteria VALUES (?, ?, ?, ?)').run(`${taskId}:${criterion.id}`, taskId, criterion.description, 'pending');
+      this.appendEvent(run.projectId, task.runId, taskId, 'routing.selected', 'engine', {
+        scores: decision.scores, proposedMode: decision.proposedMode, selectedMode: selection.selectedMode,
+        policy: selection.policy, source: selection.source, ownerOverride, rationale: selection.rationale,
+        mode4Suitable: decision.mode4Suitable, artifactRefs: decision.artifactRefs, uncertainties: decision.uncertainties });
+    });
+  }
+
+  routing(taskId: string): { decision: RoutingDecision; selection: RouteSelection; frozen: boolean } {
+    const row = this.db.prepare('SELECT * FROM routing_decisions WHERE task_id=?').get(taskId) as any;
+    if (!row) throw new Error('routing decision missing');
+    return { decision: JSON.parse(row.decision_json), selection: {
+      selectedMode: row.selected_mode, source: row.source, policy: JSON.parse(row.policy_json), rationale: row.rationale
+    }, frozen: !!row.frozen };
+  }
+
+  overrideRouting(taskId: string, selectedMode: Mode) {
+    if (![1, 2, 3, 4].includes(selectedMode)) throw new Error('invalid owner override');
+    this.transaction(() => {
+      const task = this.task(taskId);
+      if (task.state !== 'READY' || task.routingFrozen || task.selectedMode === null)
+        throw new Error('routing override is only allowed before execution');
+      const run = this.run(task.runId);
+      this.db.prepare(`UPDATE routing_decisions SET selected_mode = ?, source = 'owner_override', owner_override = ?,
+        rationale = ?, updated_at = ? WHERE task_id = ?`).run(selectedMode, selectedMode, 'Explicit owner override before execution', now(), taskId);
+      this.appendEvent(run.projectId, task.runId, taskId, 'routing.overridden', 'human', { selectedMode });
+    });
+  }
+
+  recordMode1Evidence(taskId: string, candidateCommit: string, report: Record<string, unknown>) {
+    this.transaction(() => {
+      this.db.prepare('INSERT INTO test_evidence VALUES (?, ?, ?, ?, ?)').run(newId(), taskId, candidateCommit, 'worker_satisfied', json(report));
+      this.db.prepare("UPDATE acceptance_criteria SET status = 'worker_satisfied' WHERE task_id = ?").run(taskId);
+    });
   }
 
   checkpoint(taskId: string, phase: string, metadata: Record<string, unknown> = {}): string {

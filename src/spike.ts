@@ -88,7 +88,8 @@ export class AppServer {
       this.listeners.add(listener);
     });
   }
-  async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never') {
+  async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
+    options: { sandboxPolicy?: Json; outputSchema?: Json } = {}) {
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
       if (msg.method === 'item/completed' && msg.params?.threadId === threadId && msg.params?.item?.type === 'agentMessage')
@@ -98,7 +99,8 @@ export class AppServer {
     try {
     const started = await this.request('turn/start', {
       threadId, cwd, input: [{ type: 'text', text: prompt, text_elements: [] }],
-      approvalPolicy, sandboxPolicy: { type: 'readOnly', networkAccess: false }
+      approvalPolicy, sandboxPolicy: options.sandboxPolicy ?? { type: 'readOnly', networkAccess: false },
+      ...(options.outputSchema ? { outputSchema: options.outputSchema } : {})
     });
     const turnId = started.turn.id as string;
     const completed = await this.waitFor(m => m.method === 'turn/completed' && m.params?.threadId === threadId && m.params?.turn?.id === turnId, timeoutMs);

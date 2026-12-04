@@ -17,4 +17,6 @@ pnpm typecheck
 
 The default data directory is `~/.local/share/personal-harness`, outside the project repository. The mock run creates a Git worktree there and leaves the primary checkout alone. Use a new `--key` for a new request; repeating a key returns the recorded run without replaying it. The `artifact` CLI command can publish immutable reference content, and `status`/`events` read persisted state.
 
+Milestone 3 adds routing and Mode 1. `pnpm harness mode1-demo` runs a fixed mock edit; `pnpm harness mode1-run --live` uses the signed-in Codex App Server account for a real implementation request. Both take `--repo`, `--prompt-file`, `--key` and optional `--data-dir`; `--mode 1` is an explicit pre-execution owner override. A real run can consume Codex plan quota. The live path declines approval requests, makes a candidate commit in its isolated worktree and leaves the primary checkout unchanged. Modes 2–4 are classified but not executed yet.
+
 See [docs/PROGRESS.md](docs/PROGRESS.md) for the validated checkpoint and next action.
