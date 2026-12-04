@@ -6,7 +6,7 @@ The authoritative requirements and ten gates are in [the specification](../ADAPT
 2. Durable mock-backed runtime, state machine, storage, CLI, and events.
 3. Mode 1 and pre-execution router.
 4. Mode 2 independent review and repair loop.
-5. Mode 3 exploration, checkpoints, blind adversary, energy, and evidence gates.
+5. Mode 3 exploration, checkpoints, blind adversary, energy, and evidence gates, including verified-resolution deductions and regression reopening under the owner's [clarification](DECISIONS.md).
 6. Mode 4 recursive DAG and optional sweeps.
 7. Memory, resource policies, experience/playbook, and janitor.
 8. Standalone terminal and local API.
