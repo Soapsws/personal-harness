@@ -20,6 +20,8 @@ type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;st
     dependenciesJson:string;selectedMode:number|null;childRunId:string|null;candidateCommit:string|null}>;
   invocations: Array<{id:string;taskId:string;role:string;backend:string;sessionId:string|null;status:string;startedAt:string;completedAt:string|null}>;
   checkpoints: Array<{id:string;taskId:string;phase:string;candidateCommit:string|null;createdAt:string}>;
+  handoffs: Array<{id:string;taskId:string;role:string;fromSessionId:string|null;toSessionId:string|null;
+    status:string;trigger:string;createdAt:string;activatedAt:string|null}>;
   findings: Array<{id:string;taskId:string;status:string;evidenceJson:string}>;
   tests: Array<{id:string;taskId:string;outcome:string;evidenceJson:string}>;
   energy: Array<{id:string;taskId:string;delta:number;policyVersion:string;evidenceJson:string}>;
@@ -278,6 +280,7 @@ function InspectorPanel() {
   const selectedInvocationId=useView(v=>v.selectedInvocationId),set=useView(v=>v.set);
   const invocation=inspection?.invocations.find(item=>item.id===selectedInvocationId);
   const checkpoints=inspection?.checkpoints.filter(item=>item.taskId===invocation?.taskId)??[];
+  const handoffs=inspection?.handoffs.filter(item=>item.taskId===invocation?.taskId && item.role===invocation?.role)??[];
   const taskEvents=events.filter(event=>event.taskId===invocation?.taskId).slice(-15);
   const selected = events.filter(e=>e.runId===run?.id);
   return <div className="panel pad"><h2>Inspector</h2>{run ? <><div className="metric"><span>RUN</span><code>{run.id}</code></div>
@@ -290,6 +293,10 @@ function InspectorPanel() {
       <div className="section-label">TASK CHECKPOINTS</div>{checkpoints.length?checkpoints.map(item=><div className="detail" key={item.id}>
         <span>{item.phase}</span><small>{time(item.createdAt)}{item.candidateCommit?` · ${short(item.candidateCommit)}`:''}</small></div>):
         <small>No recorded checkpoints for this task.</small>}
+      <div className="section-label">THREAD HANDOFFS</div>{handoffs.length?handoffs.map(item=><div className="detail stack" key={item.id}>
+        <div><b>{item.status}</b><small>{time(item.createdAt)}</small></div>
+        <small>{short(item.fromSessionId)} → {short(item.toSessionId)} · {item.trigger}</small></div>):
+        <small>No recorded handoff for this role.</small>}
       <div className="section-label">RECENT TASK EVENTS</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
         <code>#{event.sequence}</code><span>{event.type}</span><small>{time(event.at)}</small></div>):
         <small>No task events in the recent cache.</small>}

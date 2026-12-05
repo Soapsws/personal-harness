@@ -225,9 +225,14 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/resume`, headers })).statusCode, 409);
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/retry`, headers,
       payload:{key:'retry-one'} })).statusCode, 409);
+    store.db.prepare(`INSERT INTO thread_handoffs
+      (id,task_id,role,from_session_id,to_session_id,snapshot_json,status,trigger,created_at,activated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run('fixture-handoff',store.run(runId).tasks[0].id,'worker',
+      'old-session','new-session','{}','activated','input_threshold',new Date().toISOString(),new Date().toISOString());
     const inspection = await app.inject({ method: 'GET', url: `/api/runs/${runId}/inspection`, headers });
     assert.equal(inspection.json().tasks.length, 1);
     assert.equal(inspection.json().invocations[0].status, 'completed');
+    assert.equal(inspection.json().handoffs[0].toSessionId,'new-session');
     assert.equal((await app.inject({ method: 'GET', url: `/api/projects/${projectId}/artifacts`, headers })).json().length,1);
     assert.equal((await app.inject({ method: 'GET', url: `/api/runs/${runId}/diff`, headers })).statusCode, 404);
     const candidate = store.createRun(projectId, 'Edit fixture', 'candidate');

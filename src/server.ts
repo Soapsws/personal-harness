@@ -288,6 +288,9 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         started_at AS startedAt,completed_at AS completedAt FROM invocations WHERE task_id=? ORDER BY started_at DESC LIMIT 100`),
       checkpoints: taskRows(`SELECT id,task_id AS taskId,phase,candidate_commit AS candidateCommit,
         created_at AS createdAt FROM checkpoints WHERE task_id=? ORDER BY created_at DESC LIMIT 100`),
+      handoffs: taskRows(`SELECT id,task_id AS taskId,role,from_session_id AS fromSessionId,
+        to_session_id AS toSessionId,status,trigger,created_at AS createdAt,activated_at AS activatedAt
+        FROM thread_handoffs WHERE task_id=? ORDER BY created_at DESC LIMIT 100`),
       findings: taskRows(`SELECT id,task_id AS taskId,status,evidence_json AS evidenceJson
         FROM review_findings WHERE task_id=? LIMIT 100`),
       tests: taskRows(`SELECT id,task_id AS taskId,candidate_commit AS candidateCommit,outcome,
