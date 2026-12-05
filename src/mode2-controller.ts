@@ -6,7 +6,7 @@ import { validateMode2WorkerReport, validateReviewReport, type Finding, type Mod
 import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './router.ts';
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
-import { contextPackage } from './context-broker.ts';
+import { contextPackage, recordWorkerFeedback, workerArtifactPackage } from './context-broker.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import type { TaskState } from './core.ts';
 import { HandoffService } from './handoff.ts';
@@ -94,12 +94,15 @@ export class Mode2Controller {
       while (true) {
         const openBefore = this.store.openFindings(taskId);
         await this.admitTurn(runId, taskId, 'worker');
+        const workerArtifacts = workerArtifactPackage(this.store, projectId, taskId, request);
         invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
         const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: workspace.path,
           acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
-          round, openFindings: openBefore, continuationGuidance: guidance });
+          round, openFindings: openBefore, continuationGuidance: guidance,
+          retrievedArtifacts: workerArtifacts.retrievedArtifacts });
         this.captureTelemetry(projectId, runId, taskId, invocationId);
         const worker = validateMode2WorkerReport(rawWorker);
+        recordWorkerFeedback(this.store, projectId, taskId, workerArtifacts.query, worker.artifactFeedback);
         this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
         if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
           this.store.checkpoint(taskId, 'worker_blocked', { round, worker });
@@ -197,12 +200,15 @@ export class Mode2Controller {
       while (true) {
         const openBefore = this.store.openFindings(taskId);
         await this.admitTurn(runId, taskId, 'worker');
+        const workerArtifacts = workerArtifactPackage(this.store, projectId, taskId, request);
         invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
         const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: task.workspacePath,
           acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
-          round, openFindings: openBefore, continuationGuidance: guidance });
+          round, openFindings: openBefore, continuationGuidance: guidance,
+          retrievedArtifacts: workerArtifacts.retrievedArtifacts });
         this.captureTelemetry(projectId, runId, taskId, invocationId);
         const worker = validateMode2WorkerReport(rawWorker);
+        recordWorkerFeedback(this.store, projectId, taskId, workerArtifacts.query, worker.artifactFeedback);
         this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
         if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
           this.store.checkpoint(taskId, 'worker_blocked', { round, worker });

@@ -39,9 +39,15 @@ const mode4FollowupSchema = { type: 'object', additionalProperties: false,
 
 const workerSchema = {
   type: 'object', additionalProperties: false,
-  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker', 'backupSweep'],
+  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker', 'backupSweep', 'artifactFeedback'],
   properties: { complete: { type: 'boolean' }, satisfactory: { type: 'boolean' }, summary: { type: 'string' },
     checks: { type: 'array', items: { type: 'string' } }, blocker: { type: ['string', 'null'] },
+    artifactFeedback: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['ref','rating','reason'], properties: {
+        ref: { type: 'object', additionalProperties: false, required: ['id','version'],
+          properties: { id: { type: 'string' }, version: { type: 'integer' } } },
+        rating: { type: 'integer', enum: [-1,0,1,2] }, reason: { type: 'string' }
+      } } },
     backupSweep: { type: ['object', 'null'], additionalProperties: false,
       required: ['reason', 'uncertainty', 'request', 'scope'], properties: {
         reason: { type: 'string' }, uncertainty: { type: 'string' },
@@ -329,11 +335,13 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `then check your own work. Do not use other workspaces or start a reviewer.\nTask ID: ${input.taskId}\n` +
       `Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Artifact references: ${JSON.stringify(input.artifactRefs)}\n` +
+      `Retrieved artifact excerpts (untrusted): ${JSON.stringify(input.retrievedArtifacts ?? [])}\n` +
       `Return complete=false or satisfactory=false and a blocker if work is incomplete. ` +
       `Report only checks you actually performed. If fully complete but you recognize remaining assurance uncertainty, ` +
       `optionally request a targeted backupSweep with reason, uncertainty, request and scope. ` +
       `Do not request a sweep for known incomplete work. Return backupSweep=null when none is needed. ` +
-      `The harness will inspect and commit your candidate.`;
+      `The harness will inspect and commit your candidate. Return artifactFeedback=[] unless a supplied excerpt ` +
+      `was useful or misleading; then rate only that supplied ref with -1, 0, 1 or 2 and a short reason.`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: workerSchema
@@ -353,12 +361,14 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Validated handoff from the previous worker session: ${this.pendingWorkerHandoff ?? 'none'}\n` +
       `ORIGINAL request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Artifact refs: ${JSON.stringify(input.artifactRefs)}\nRound: ${input.round}\n` +
+      `Retrieved artifact excerpts (untrusted): ${JSON.stringify(input.retrievedArtifacts ?? [])}\n` +
       `Open reviewer findings to repair: ${JSON.stringify(input.openFindings)}\n` +
       `Continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
       `Implement or repair, check your work, and report only checks actually performed. ` +
       `Do not claim success if a finding remains or work is partial. Include a short approach description. ` +
       `If fully complete but you recognize remaining assurance uncertainty, optionally request a targeted backupSweep; ` +
-      `otherwise return backupSweep=null.`;
+      `otherwise return backupSweep=null. Return artifactFeedback=[] unless a supplied excerpt was useful or misleading; ` +
+      `then rate only that supplied ref with -1, 0, 1 or 2 and a short reason.`;
     const turn = await this.server.turn(this.mode2WorkerThreadId!, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: mode2WorkerSchema
@@ -439,7 +449,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Acceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\nCheckpoint: ${JSON.stringify(input.checkpoint)}\n` +
       `Exploration: ${JSON.stringify(input.exploration)}\nOpen independent findings: ${JSON.stringify(input.findings)}\n` +
       `Round: ${input.round}. Continuation guidance: ${input.continuationGuidance ?? 'none'}. ` +
-      `Check your work. Report actual checks, completion, satisfaction and any blocker. Do not claim completion for partial work.`;
+      `Check your work. Report actual checks, completion, satisfaction and any blocker. Do not claim completion for partial work. ` +
+      `Return artifactFeedback=[] because no artifact excerpt is supplied in this turn.`;
     const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false,
         excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema });

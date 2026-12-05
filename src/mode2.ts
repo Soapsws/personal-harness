@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ContextInput, ModeAgentBackend, WorkerReport } from './mode1.ts';
+import { validateWorkerReport, type ContextInput, type ModeAgentBackend, type WorkerReport } from './mode1.ts';
 import type { AcceptanceCriterion, ArtifactRef, RoutingDecision } from './router.ts';
 
 export interface Finding { id: string; description: string; evidence: string }
@@ -8,6 +8,7 @@ export interface ReviewCheck { id: string; outcome: 'pass' | 'fail' }
 export interface Mode2WorkerInput {
   taskId: string; request: string; workspacePath: string; acceptanceCriteria: AcceptanceCriterion[];
   artifactRefs: ArtifactRef[]; round: number; openFindings: Finding[]; continuationGuidance: string | null;
+  retrievedArtifacts?: Array<{ ref: ArtifactRef; title: string; summary: string; content: string }>;
 }
 export interface Mode2WorkerReport extends WorkerReport { approach: string }
 export interface ReviewInput {
@@ -26,6 +27,7 @@ export interface Mode2Backend extends ModeAgentBackend {
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 export function validateMode2WorkerReport(raw: unknown): Mode2WorkerReport {
+  validateWorkerReport(raw);
   if (!record(raw) || !nonempty(raw.approach) || !['completed', 'failed', 'interrupted'].includes(String(raw.turnStatus)) ||
       typeof raw.complete !== 'boolean' || typeof raw.satisfactory !== 'boolean' || !nonempty(raw.summary) ||
       !Array.isArray(raw.checks) || !raw.checks.every(nonempty) ||

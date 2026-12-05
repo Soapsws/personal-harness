@@ -19,6 +19,11 @@ export class HandoffService {
     const handoff = this.store.db.prepare(`SELECT created_at,status FROM thread_handoffs WHERE task_id=? AND role=?
       ORDER BY rowid DESC LIMIT 1`).get(taskId, role) as any;
     if (handoff?.status === 'prepared') return false;
+    const priorCount = (this.store.db.prepare('SELECT COUNT(*) AS n FROM thread_handoffs WHERE task_id=? AND role=?')
+      .get(taskId, role) as any).n as number;
+    if (priorCount >= this.store.config.threadRecycleMaxPerRole) return false;
+    if (handoff && Date.now() - Date.parse(handoff.created_at) < this.store.config.threadRecycleCooldownMs)
+      return false;
     const since = handoff?.created_at ?? '0000-01-01T00:00:00.000Z';
     const checkpoints = (this.store.db.prepare(`SELECT COUNT(*) AS n FROM checkpoints
       WHERE task_id=? AND created_at>?`).get(taskId, since) as any).n as number;

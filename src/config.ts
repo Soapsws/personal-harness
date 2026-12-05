@@ -28,6 +28,8 @@ export interface HarnessConfig {
   threadRecycleEnabled: boolean;
   threadRecycleInputTokens: number;
   threadRecycleMinCheckpoints: number;
+  threadRecycleCooldownMs: number;
+  threadRecycleMaxPerRole: number;
   mode3Energy: { version: string; initial: number; exhaustedBelow: number; highWarningAt: number;
     severityRewards: { low: number; medium: number; high: number }; novelPassDeduction: number; maxNovelPassesPerRound: number };
 }
@@ -60,6 +62,8 @@ export function loadConfig(overrides: Partial<HarnessConfig> = {}): HarnessConfi
     threadRecycleEnabled: true,
     threadRecycleInputTokens: 100000,
     threadRecycleMinCheckpoints: 2,
+    threadRecycleCooldownMs: 60_000,
+    threadRecycleMaxPerRole: 3,
     mode3Energy: { version: 'pilot-v1', initial: 10, exhaustedBelow: 1, highWarningAt: 25,
       severityRewards: { low: 1, medium: 3, high: 5 }, novelPassDeduction: 1, maxNovelPassesPerRound: 4 },
     ...overrides
@@ -87,6 +91,8 @@ export function loadConfig(overrides: Partial<HarnessConfig> = {}): HarnessConfi
       typeof config.threadRecycleEnabled !== 'boolean' ||
       !Number.isInteger(config.threadRecycleInputTokens) || config.threadRecycleInputTokens < 1000 ||
       !Number.isInteger(config.threadRecycleMinCheckpoints) || config.threadRecycleMinCheckpoints < 1 ||
+      !Number.isInteger(config.threadRecycleCooldownMs) || config.threadRecycleCooldownMs < 0 ||
+      !Number.isInteger(config.threadRecycleMaxPerRole) || config.threadRecycleMaxPerRole < 1 ||
       !config.mode3Energy.version.trim() || !Number.isFinite(config.mode3Energy.initial) || config.mode3Energy.initial < 0 ||
       !Number.isFinite(config.mode3Energy.exhaustedBelow) || config.mode3Energy.exhaustedBelow <= 0 ||
       !Number.isFinite(config.mode3Energy.highWarningAt) || config.mode3Energy.highWarningAt <= config.mode3Energy.exhaustedBelow ||

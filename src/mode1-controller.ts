@@ -3,7 +3,7 @@ import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './r
 import { candidateFingerprint, validateWorkerReport, type ModeAgentBackend } from './mode1.ts';
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
-import { contextPackage } from './context-broker.ts';
+import { contextPackage, recordWorkerFeedback, workerArtifactPackage } from './context-broker.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
 
 function git(path: string, ...args: string[]) {
@@ -65,11 +65,14 @@ export class Mode1Controller {
       this.store.checkpoint(taskId, 'workspace_ready', { baseCommit: workspace.baseCommit, branch: workspace.branch });
       this.store.transition(taskId, 'READY', 'RUNNING', 'started');
       await new ResourceService(this.store).admitTurn(runId, taskId, 'worker', this.backend.readQuota?.bind(this.backend));
+      const workerArtifacts = workerArtifactPackage(this.store, projectId, taskId, request);
       invocationId = this.store.recordInvocation(taskId, 'worker', 'mode', 'running');
       const rawReport = await this.backend.implementMode1({ taskId, request, workspacePath: workspace.path,
-        acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs });
+        acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
+        retrievedArtifacts: workerArtifacts.retrievedArtifacts });
       this.captureTelemetry(projectId, runId, taskId, invocationId);
       const report = validateWorkerReport(rawReport);
+      recordWorkerFeedback(this.store, projectId, taskId, workerArtifacts.query, report.artifactFeedback);
       this.store.finishInvocation(invocationId, report.turnStatus); invocationId = null;
       if (report.turnStatus !== 'completed' || !report.complete || !report.satisfactory || report.blocker !== null || !report.checks.length) {
         this.store.checkpoint(taskId, 'worker_blocked', { report });
@@ -127,12 +130,14 @@ export class Mode1Controller {
     let invocationId: string | null = null;
     try {
       await new ResourceService(this.store).admitTurn(runId, taskId, 'worker', this.backend.readQuota?.bind(this.backend));
+      const workerArtifacts = workerArtifactPackage(this.store, run.projectId, taskId, run.originalRequest);
       invocationId = this.store.recordInvocation(taskId, 'worker', 'mode', 'running');
       const rawReport = await this.backend.implementMode1({ taskId, request: run.originalRequest,
         workspacePath: task.workspacePath, acceptanceCriteria: decision.acceptanceCriteria,
-        artifactRefs: decision.artifactRefs });
+        artifactRefs: decision.artifactRefs, retrievedArtifacts: workerArtifacts.retrievedArtifacts });
       this.captureTelemetry(run.projectId, runId, taskId, invocationId);
       const report = validateWorkerReport(rawReport);
+      recordWorkerFeedback(this.store, run.projectId, taskId, workerArtifacts.query, report.artifactFeedback);
       this.store.finishInvocation(invocationId, report.turnStatus); invocationId = null;
       if (report.turnStatus !== 'completed' || !report.complete || !report.satisfactory || report.blocker !== null || !report.checks.length) {
         this.store.checkpoint(taskId, 'worker_blocked', { report });

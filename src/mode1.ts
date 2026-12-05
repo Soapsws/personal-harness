@@ -19,6 +19,7 @@ export interface WorkerInput {
   workspacePath: string;
   acceptanceCriteria: RoutingDecision['acceptanceCriteria'];
   artifactRefs: ArtifactRef[];
+  retrievedArtifacts?: Array<{ ref: ArtifactRef; title: string; summary: string; content: string }>;
 }
 export interface WorkerReport {
   turnStatus: 'completed' | 'failed' | 'interrupted';
@@ -27,6 +28,7 @@ export interface WorkerReport {
   summary: string;
   checks: string[];
   blocker: string | null;
+  artifactFeedback?: Array<{ ref: ArtifactRef; rating: -1 | 0 | 1 | 2; reason: string }>;
   backupSweep?: { reason: string; uncertainty: string; request: string; scope: string } | null;
 }
 export interface ModeAgentBackend {
@@ -52,6 +54,11 @@ export function validateWorkerReport(raw: unknown): WorkerReport {
          typeof (r.backupSweep as Record<string, unknown>)[k] === 'string' &&
          !!((r.backupSweep as Record<string, string>)[k]).trim())))
     throw new Error('malformed backup sweep request');
+  if (r.artifactFeedback !== undefined && (!Array.isArray(r.artifactFeedback) || r.artifactFeedback.length > 3 ||
+    r.artifactFeedback.some((item: any) => !item || typeof item !== 'object' ||
+      typeof item.ref?.id !== 'string' || !Number.isInteger(item.ref.version) ||
+      ![-1,0,1,2].includes(item.rating) || typeof item.reason !== 'string' || item.reason.length > 500)))
+    throw new Error('malformed artifact feedback');
   return r as unknown as WorkerReport;
 }
 

@@ -9,6 +9,7 @@ import { Store } from '../src/store.ts';
 import { Mode1Controller } from '../src/mode1-controller.ts';
 import { MockModeBackend, defaultMode1Decision } from '../src/mode1.ts';
 import { chooseMode, validateDecision, type RoutingDecision } from '../src/router.ts';
+import { MemoryService } from '../src/memory.ts';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'harness-m3-'));
@@ -105,6 +106,23 @@ test('Mode 1 resumes an answered quota pause before its worker turn across resta
     assert.equal(resumed.tasks[0].state, 'SATISFIED');
     assert.equal(resumed.tasks[0].id, paused.tasks[0].id);
     assert.deepEqual(resumedBackend.roles, ['worker']);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 1 worker feedback is accepted only for a supplied, queried artifact', async () => {
+  const f = fixture(); const store = new Store(loadConfig({ dataDir: f.dataDir }));
+  try {
+    const project = store.registerProject(f.repo);
+    const ref = new MemoryService(store).publish(project, { title: 'Value contract', kind: 'reference',
+      content: 'The new value must be new.', summary: 'value change guidance',
+      origin: { kind: 'user', source: 'fixture' } });
+    const backend = new MockModeBackend(defaultMode1Decision, { file: 'value.txt', content: 'new\n',
+      report: { artifactFeedback: [{ ref, rating: 2, reason: 'confirmed required value' }] } });
+    const run = await new Mode1Controller(store, backend).run(project, 'Change value to new', 'feedback');
+    assert.equal(run.tasks[0].state, 'SATISFIED');
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM artifact_feedback WHERE task_id=?')
+      .get(run.tasks[0].id) as any).n, 1);
+    assert.deepEqual(new MemoryService(store).pinned(run.tasks[0].id, 'worker'), [ref]);
   } finally { store.close(); f.cleanup(); }
 });
 
