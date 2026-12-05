@@ -2,6 +2,8 @@
 
 A local adaptive Codex supervisor with four execution modes, durable evidence, a standalone terminal, and an optional stdio MCP adapter. The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
 
+For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md).
+
 ## Install and check
 
 Use Node.js 24 or later, pnpm, Git, and a signed-in Codex CLI account for live runs. Mock checks do not call a model. Mode 3's blind adversary currently requires macOS `sandbox-exec`; its canary fails closed if isolation cannot be established.
