@@ -19,9 +19,63 @@ function option(name: string) {
   return index < 0 ? undefined : process.argv[index + 1];
 }
 
+async function runJanitorTick(store: Store) {
+  const janitorSession: { backend?: CodexModeBackend } = {};
+  try {
+    return await new JanitorService(store).runDue(new Date(), async input => {
+      if (!input.candidates.artifacts.length && !input.candidates.playbook.length &&
+        !input.candidates.experience.length) return [];
+      janitorSession.backend ??= await CodexModeBackend.open();
+      const enriched = {
+        artifacts: input.candidates.artifacts.map(row => {
+          const content = store.artifact({ id: row.id, version: row.version }).content;
+          return { ...row, content: content.slice(0, 4000), truncated: content.length > 4000 };
+        }),
+        playbook: input.candidates.playbook.map(row => ({ ...row,
+          evidence: store.db.prepare('SELECT applicability,invariant,strategy,prerequisites FROM playbook_entries WHERE id=? AND version=?')
+            .get(row.id, row.version) })),
+        experience: input.candidates.experience.map(row => ({ ...row,
+          request: store.run(store.task(row.task_id).runId).originalRequest.slice(0, 1000) }))
+      };
+      return janitorSession.backend.proposeMaintenance({ projectPath: store.projectPath(input.projectId),
+        scope: input.scope, maxBatch: input.maxBatch, candidates: enriched });
+    });
+  } finally { await janitorSession.backend?.close(); }
+}
+
+async function runJanitorDaemon(store: Store, pollMs: number) {
+  if (!Number.isSafeInteger(pollMs) || pollMs < 1000 || pollMs > 3_600_000)
+    throw new Error('--poll-ms must be an integer from 1000 to 3600000');
+  let stopping = false;
+  let wake: (() => void) | undefined;
+  const stop = () => { stopping = true; wake?.(); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    let firstTick = true;
+    while (!stopping) {
+      const result = await runJanitorTick(store);
+      if (firstTick) {
+        console.log(JSON.stringify({ service: 'janitor', status: 'running', pollMs }));
+        firstTick = false;
+      }
+      for (const row of result) if (row.status !== 'unchanged' && row.status !== 'empty')
+        console.log(JSON.stringify(row));
+      if (stopping) break;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { wake = undefined; resolve(); }, pollMs);
+        wake = () => { clearTimeout(timer); wake = undefined; resolve(); };
+      });
+    }
+  } finally {
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+  }
+}
+
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|mode4-retry|janitor-schedule|janitor-tick|janitor-schedules|status|events|human-requests|respond|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|mode4-retry|janitor-schedule|janitor-disable|janitor-tick|janitor-daemon|janitor-schedules|status|events|human-requests|respond|artifact> [options]');
   const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
   if (command === 'mode3-run') {
     if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
@@ -125,30 +179,17 @@ async function main() {
         intervalMins * 60_000, maxBatch) }));
     } else if (command === 'janitor-schedules') {
       console.log(JSON.stringify(store.db.prepare('SELECT * FROM maintenance_schedules ORDER BY next_at,id').all(), null, 2));
+    } else if (command === 'janitor-disable') {
+      const project = option('--project'), scope = option('--scope') ?? 'development';
+      if (!project) throw new Error('janitor-disable requires --project');
+      new JanitorService(store).disableSchedule(project, scope);
+      console.log(JSON.stringify({ project, scope, enabled: false }));
     } else if (command === 'janitor-tick') {
       if (!process.argv.includes('--live')) throw new Error('janitor-tick requires --live');
-      const janitorSession: { backend?: CodexModeBackend } = {};
-      try {
-        const result = await new JanitorService(store).runDue(new Date(), async input => {
-          if (!input.candidates.artifacts.length && !input.candidates.playbook.length &&
-            !input.candidates.experience.length) return [];
-          janitorSession.backend ??= await CodexModeBackend.open();
-          const enriched = {
-            artifacts: input.candidates.artifacts.map(row => {
-              const content = store.artifact({ id: row.id, version: row.version }).content;
-              return { ...row, content: content.slice(0, 4000), truncated: content.length > 4000 };
-            }),
-            playbook: input.candidates.playbook.map(row => ({ ...row,
-              evidence: store.db.prepare('SELECT applicability,invariant,strategy,prerequisites FROM playbook_entries WHERE id=? AND version=?')
-                .get(row.id, row.version) })),
-            experience: input.candidates.experience.map(row => ({ ...row,
-              request: store.run(store.task(row.task_id).runId).originalRequest.slice(0, 1000) }))
-          };
-          return janitorSession.backend.proposeMaintenance({ projectPath: store.projectPath(input.projectId),
-            scope: input.scope, maxBatch: input.maxBatch, candidates: enriched });
-        });
-        console.log(JSON.stringify(result, null, 2));
-      } finally { await janitorSession.backend?.close(); }
+      console.log(JSON.stringify(await runJanitorTick(store), null, 2));
+    } else if (command === 'janitor-daemon') {
+      if (!process.argv.includes('--live')) throw new Error('janitor-daemon requires --live');
+      await runJanitorDaemon(store, Number(option('--poll-ms') ?? '60000'));
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');
       console.log(JSON.stringify(store.run(id), null, 2));

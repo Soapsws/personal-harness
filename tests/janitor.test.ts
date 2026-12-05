@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,5 +100,41 @@ test('janitor CLI schedules and ticks an empty project without opening a model s
     const result = cli('janitor-tick', '--live');
     assert.equal(result[0].status, 'empty');
     assert.equal(cli('janitor-schedules').length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('janitor daemon performs a due tick and shuts down on SIGTERM', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-janitor-daemon-')), repo = join(root, 'repo'); mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
+  const dataDir = join(root, 'data');
+  const cli = (...args: string[]) => JSON.parse(execFileSync('node',
+    ['--experimental-strip-types', 'src/cli.ts', ...args, '--data-dir', dataDir],
+    { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' }));
+  try {
+    const project = cli('init', '--repo', repo).projectId;
+    cli('janitor-schedule', '--project', project, '--interval-mins', '1');
+    const child = spawn('node', ['--experimental-strip-types', 'src/cli.ts', 'janitor-daemon', '--live',
+      '--poll-ms', '1000', '--data-dir', dataDir], { cwd: new URL('..', import.meta.url).pathname,
+      stdio: ['ignore', 'pipe', 'pipe'] });
+    let error = '';
+    child.stderr.on('data', chunk => { error += chunk.toString(); });
+    let output = '';
+    const exited = new Promise<number | null>(resolve => child.once('exit', resolve));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('daemon did not start')), 5000);
+        child.stdout.on('data', chunk => {
+          output += chunk.toString();
+          if (output.includes('"status":"running"')) { clearTimeout(timeout); resolve(); }
+        });
+        child.once('exit', code => { clearTimeout(timeout);
+          reject(new Error(`daemon exited early: ${code} ${error}`)); });
+      });
+    } finally { child.kill('SIGTERM'); }
+    const exit = await exited;
+    assert.equal(exit, 0, error);
+    assert.ok(cli('janitor-schedules')[0].last_input_hash);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

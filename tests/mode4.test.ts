@@ -103,7 +103,8 @@ test('parallel children, shared prerequisite, and integration use accepted snaps
     context.plans.set('Compose app', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
     const projectId = store.registerProject(f.repo);
     const run = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose app', 'app');
-    assert.equal(run.state, 'SATISFIED'); assert.equal(leaves.peak, 2);
+    assert.equal(run.state, 'SATISFIED', JSON.stringify(store.eventsAfter(projectId).filter(e => e.type === 'mode4.error')));
+    assert.equal(leaves.peak, 2);
     assert.equal(leaves.completed.at(-1), 'Integrate outputs');
     assert.equal(readFileSync(join(run.tasks[0].workspacePath ?? f.repo, 'base.txt'), 'utf8'), 'base\n');
     const nodes = store.db.prepare('SELECT node_key, state, candidate_commit FROM mode4_nodes WHERE parent_run_id=?').all(run.id) as any[];
@@ -158,6 +159,22 @@ test('Mode 4 context advice can request a durable pause before children start', 
     const recovered = await new Mode4Controller(store, context, leaves).retryFrom(run.id, 'after-answer');
     assert.equal(recovered.state, 'SATISFIED');
     assert.equal(store.run(run.id).tasks[0].state, 'AWAITING_USER');
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 4 checks account reserve before context classification', async () => {
+  const f = fixture(), store = new Store(f.config), leaves = new Leaves(store);
+  class QuotaContext extends Context {
+    override async classify(): Promise<never> { throw new Error('classification should not start'); }
+    async readQuota() { return { observedAt: new Date().toISOString(), source: 'fixture',
+      windows: [{ id: 'primary', usedPercent: 100, resetsAt: null, durationMins: null }] }; }
+  }
+  try {
+    const run = await new Mode4Controller(store, new QuotaContext(), leaves)
+      .run(store.registerProject(f.repo), 'Compose app', 'quota-before-context');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'budget_exhausted');
+    assert.deepEqual(leaves.starts, []);
   } finally { store.close(); f.cleanup(); }
 });
 

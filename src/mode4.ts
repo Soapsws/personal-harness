@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { chooseMode, validateDecision, type Mode, type RoutingDecision } from './router.ts';
 import type { ContextInput } from './mode1.ts';
 import { Store } from './store.ts';
-import { ResourceService, validateResourceAdvice, type QuotaSample, type ResourceAdvice } from './resources.ts';
+import { ResourceAdmissionError, ResourceService, validateResourceAdvice,
+  type QuotaSample, type ResourceAdvice } from './resources.ts';
 import { contextPackage } from './context-broker.ts';
 
 export type Mode4Node = { key: string; request: string; scope: string; kind: 'work' | 'integration' | 'sweep';
@@ -93,13 +94,18 @@ export class Mode4Controller {
   constructor(store: Store, backend: Mode4ContextBackend, leaves: Mode4LeafExecutor) {
     this.store = store; this.backend = backend; this.leaves = leaves;
   }
-  private async classify(input: ContextInput) {
+  private async classify(input: ContextInput, admissionTaskId: string) {
+    const task = this.store.task(admissionTaskId);
+    await new ResourceService(this.store).admitTurn(task.runId, task.id, 'context',
+      this.backend.readQuota?.bind(this.backend));
     try { return await this.backend.classify(input); }
     catch (error) {
       // Classification has read-only side effects. A single fresh attempt is safe
       // when a transient App Server turn stalls before any task mode is frozen.
       this.store.appendEvent(this.store.registerProject(input.projectPath), null, null,
         'mode4.context_retry', 'engine', { taskId: input.taskId, error: String(error) });
+      await new ResourceService(this.store).admitTurn(task.runId, task.id, 'context_retry',
+        this.backend.readQuota?.bind(this.backend));
       return this.backend.classify(input);
     }
   }
@@ -226,7 +232,7 @@ export class Mode4Controller {
     const snapshot = this.baseFor(projectPath, parentRunId, node, parentBase, this.nodes(parentRunId));
     const syntheticId = `${parentTaskId}:${node.key}`;
     const raw = await this.classify({ taskId: syntheticId, request: node.request, projectPath,
-      ...contextPackage(this.store, projectId, parentTaskId, node.request) });
+      ...contextPackage(this.store, projectId, parentTaskId, node.request) }, parentTaskId);
     const decision = validateDecision(raw, syntheticId, ref => this.store.validArtifact(projectId, ref));
     if (decision.dependencies.length) throw new Error('child route must not redefine graph dependencies');
     const minimumMode = node.kind === 'sweep' || node.kind === 'integration' ? 2 : undefined;
@@ -250,6 +256,8 @@ export class Mode4Controller {
       if (node.kind === 'integration' && result.repairRequest) {
         if (budget.used + 2 > budget.max || this.nodes(parentRunId).filter(n => n.kind === 'integration').length - 1 >=
           this.store.config.mode4MaxRepairs) throw new Error('Mode 4 integration repair budget exhausted');
+        if (this.backend.assessRepair) await new ResourceService(this.store).admitTurn(parentRunId, parentTaskId,
+          'context_repair', this.backend.readQuota?.bind(this.backend));
         const advice = await this.backend.assessRepair?.({ node, request: result.repairRequest,
           remainingNodes: budget.max - budget.used, projectPath });
         if (!advice || advice.action === 'pause') throw new Error(`unresolved integration failure: ${advice?.reason ?? result.repairRequest.reason}`);
@@ -275,6 +283,8 @@ export class Mode4Controller {
       if (budget.used >= budget.max || this.nodes(parentRunId).filter(n => n.kind === 'sweep').length >= this.store.config.mode4MaxSweeps)
         throw new Error('Mode 4 sweep budget exhausted');
       budget.used++;
+      if (this.backend.assessSweep) await new ResourceService(this.store).admitTurn(parentRunId, parentTaskId,
+        'context_sweep', this.backend.readQuota?.bind(this.backend));
       const advice = await this.backend.assessSweep?.({ node, request: result.sweepRequest,
         remainingNodes: budget.max - budget.used + 1, projectPath });
       if (!advice || advice.action === 'pause') throw new Error(`unresolved sweep request: ${advice?.reason ?? result.sweepRequest.reason}`);
@@ -295,12 +305,14 @@ export class Mode4Controller {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
       const packageForContext = contextPackage(this.store, projectId, taskId, request);
       const raw = await this.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
-        ...packageForContext });
+        ...packageForContext }, taskId);
       const decision = validateDecision(raw, taskId, ref => this.store.validArtifact(projectId, ref));
       const selection = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }, ownerOverride);
       this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
       if (selection.selectedMode !== 4) throw new Error('Mode 4 entry requires a Mode 4 route');
       this.store.transition(taskId, 'ROUTING', 'READY');
+      await new ResourceService(this.store).admitTurn(runId, taskId, 'context_plan',
+        this.backend.readQuota?.bind(this.backend));
       const rawPlan = await this.backend.decompose({ request, projectPath: this.store.projectPath(projectId),
         baseCommit, depth, maxNodes: budget.max - budget.used,
         retrievedArtifacts: packageForContext.retrievedArtifacts, similarExperience: packageForContext.similarExperience });
@@ -309,16 +321,8 @@ export class Mode4Controller {
       this.persistGraph(runId, plan, depth, baseCommit);
       this.store.transition(taskId, 'READY', 'RUNNING', 'started');
       while (true) {
-        if (this.backend.readQuota) {
-          try {
-            const sample = await this.backend.readQuota();
-            if (sample) new ResourceService(this.store).recordQuota(runId, sample);
-          } catch (error) {
-            this.store.appendEvent(projectId, runId, taskId, 'resource.sample_failed', 'engine', { error: String(error) });
-          }
-        }
-        const admission = new ResourceService(this.store).admit(runId);
-        if (!admission.allow) throw new Error(admission.reason);
+        const admission = await new ResourceService(this.store).admitTurn(runId, taskId, 'scheduler',
+          this.backend.readQuota?.bind(this.backend));
         const nodes = this.nodes(runId);
         if (nodes.some(n => n.required && ['FAILED', 'AWAITING_USER'].includes(n.state)))
           throw new Error('required Mode 4 child failed or paused');
@@ -331,6 +335,8 @@ export class Mode4Controller {
         if (!ready.length) throw new Error('Mode 4 graph has blocked dependencies');
         let concurrency = Math.min(ready.length, admission.maxConcurrency);
         if (this.backend.adviseResources) {
+          await new ResourceService(this.store).admitTurn(runId, taskId, 'context_resource',
+            this.backend.readQuota?.bind(this.backend));
           const rawAdvice = await this.backend.adviseResources({ request, projectPath: this.store.projectPath(projectId),
             runId, depth, readyKeys: ready.map(n => n.key), pendingCount: pending.length,
             completedCount: nodes.filter(n => n.state === 'SATISFIED').length,
@@ -373,6 +379,11 @@ export class Mode4Controller {
       return { runId, state: 'SATISFIED', commit: final.commit };
     } catch (error) {
       const state = this.store.task(taskId).state;
+      if (error instanceof ResourceAdmissionError && ['ROUTING','READY','RUNNING','VERIFYING'].includes(state)) {
+        this.store.requestUser(taskId, `Mode 4 resource admission paused: ${error.message}`);
+        this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        return { runId, state: 'AWAITING_USER', commit: null };
+      }
       if (['CREATED', 'ROUTING', 'READY', 'RUNNING', 'VERIFYING'].includes(state))
         this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'mode4.error', 'engine', { message: String(error) });
