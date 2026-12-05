@@ -25,6 +25,7 @@ test('quota admission treats missing and stale telemetry as unknown, reserve as 
     const after = { ...before, windows: [{ ...before.windows[0], usedPercent: 96 }] };
     assert.equal(service.usageChange(before, after).primary, 16);
     service.recordQuota(run.runId, after);
+    for (let i = 0; i < 110; i++) store.recordResourceSample(run.runId, { kind: 'thread_token_usage', total: i });
     assert.equal(service.admit(run.runId).allow, false);
     const sibling = store.createRun(store.registerProject(repo), 'another quota task', 'another-quota');
     assert.equal(service.admit(sibling.runId).allow, false);

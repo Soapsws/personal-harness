@@ -20,13 +20,10 @@ export class ResourceService {
   }
   latest(runId: string): QuotaSample | null {
     this.store.run(runId);
-    const rows = this.store.db.prepare('SELECT sample_json FROM resource_samples ORDER BY rowid DESC LIMIT 100')
-      .all() as Array<{ sample_json: string }>;
-    for (const row of rows) {
-      const sample = JSON.parse(row.sample_json);
-      if (sample.kind === 'account_quota') return sample as QuotaSample;
-    }
-    return null;
+    const row = this.store.db.prepare(`SELECT sample_json FROM resource_samples
+      WHERE json_extract(sample_json,'$.kind')='account_quota' ORDER BY rowid DESC LIMIT 1`)
+      .get() as { sample_json: string } | undefined;
+    return row ? JSON.parse(row.sample_json) as QuotaSample : null;
   }
   usageChange(before: QuotaSample, after: QuotaSample): Record<string, number | null> {
     const prior = new Map(before.windows.map(w => [w.id, w]));

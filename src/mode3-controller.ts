@@ -218,6 +218,25 @@ export class Mode3Controller {
       if (already) continue;
       const outcomes = await this.runTests(input.taskId, input.workspacePath, input.candidateCommit,
         this.allTests(input.taskId), checkpoint, false, input.runId, `${input.round}-recheck-${checkpoint.ordinal}`);
+      const previous = this.store.db.prepare(`SELECT candidate_commit,review_invocation_id,checks_json
+        FROM mode3_checkpoints WHERE task_id=? AND ordinal=? AND approved=1`)
+        .get(input.taskId, checkpoint.ordinal) as any;
+      if (previous && !findings.length) {
+        const prior = JSON.parse(previous.checks_json) as { outcomes?: TestOutcome[] };
+        const sameTree = git(input.workspacePath, 'rev-parse', `${previous.candidate_commit}^{tree}`) ===
+          git(input.workspacePath, 'rev-parse', `${input.candidateCommit}^{tree}`);
+        const oldOutcomes = new Map((prior.outcomes ?? []).map(o => [o.testId, o.outcome]));
+        if (sameTree && oldOutcomes.size === outcomes.length &&
+          outcomes.every(o => oldOutcomes.get(o.testId) === o.outcome)) {
+          this.store.db.prepare('INSERT OR REPLACE INTO mode3_checkpoints VALUES (?, ?, ?, ?, 1, ?, ?)')
+            .run(input.taskId, checkpoint.ordinal, input.candidateCommit, previous.review_invocation_id,
+              JSON.stringify({ ...prior, reusedFromCommit: previous.candidate_commit, identicalTree: true }), now());
+          this.store.appendEvent(input.projectId, input.runId, input.taskId, 'mode3.review_reused', 'engine',
+            { ordinal: checkpoint.ordinal, candidateCommit: input.candidateCommit,
+              reviewedCommit: previous.candidate_commit, reason: 'identical Git tree and test outcomes' });
+          continue;
+        }
+      }
       await new HandoffService(this.store).recycleMode3RoleIfNeeded(input.taskId, 'reviewer',
         input.snapshotPath, this.backend);
       const result = await this.invoke(input.taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...input.context,

@@ -310,6 +310,32 @@ test('later code changes trigger independent recheck of earlier checkpoint on fi
   } finally { store.close(); f.cleanup(); }
 });
 
+test('identical Git tree and outcomes reuse an earlier checkpoint review without new energy credit', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  class IdenticalTreeBackend extends MockBackend {
+    override async plan(): Promise<Mode3Plan> { this.roles.push('plan'); return { checkpoints: [
+      { ordinal: 1, deliverable: 'change value', dependencies: [], verificationScope: ['value'] },
+      { ordinal: 2, deliverable: 'confirm unchanged tree', dependencies: [1], verificationScope: ['value'] }
+    ] }; }
+    override async implementCheckpoint({ workspacePath }: { workspacePath: string }) {
+      this.roles.push('worker'); this.workerRounds++;
+      if (this.workerRounds === 1) writeFileSync(join(workspacePath, 'value.txt'), 'correct\n');
+      else execFileSync('git', ['-C', workspacePath, 'commit', '--allow-empty', '-qm', 'verification marker']);
+      return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+        summary: 'checked', checks: ['read value'], blocker: null };
+    }
+  }
+  try {
+    const project = store.registerProject(f.repo), backend = new IdenticalTreeBackend();
+    const run = await new Mode3Controller(store, backend, runner, () => {})
+      .run(project, 'Set correct value', 'same-tree');
+    assert.equal(run.tasks[0].state, 'SATISFIED');
+    assert.equal(backend.roles.filter(role => role === 'reviewer').length, 2);
+    assert.equal(store.eventsAfter(project).filter(event => event.type === 'mode3.review_reused').length, 1);
+    assert.equal((store.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events').get() as any).n, 0);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('invalid test expectation is independently excluded and a new system test supplies coverage', async () => {
   const f = fixture(); const store = new Store(f.config);
   const badSystem: AdversarialTest = { ...tests[1], id: 'bad-system', objectiveId: 'bad-system' };
