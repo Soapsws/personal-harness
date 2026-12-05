@@ -9,6 +9,15 @@ export type ApiConversation = {id:string;projectId:string;title:string;createdAt
     humanQuestion:string|null;createdAt:string}>};
 export type ApiEvent = {id:string;sequence:number;at:string;projectId:string;runId:string|null;
   taskId:string|null;type:string;source:string;payload:Record<string,unknown>};
+export const isApiEvent=(value:unknown):value is ApiEvent=>{
+  if(!value || typeof value!=='object' || Array.isArray(value))return false;
+  const row=value as Record<string,unknown>;
+  const optionalId=(id:unknown)=>id===null || typeof id==='string';
+  return typeof row.id==='string' && row.id.length>0 && Number.isSafeInteger(row.sequence) &&
+    (row.sequence as number)>0 && typeof row.at==='string' && typeof row.projectId==='string' &&
+    optionalId(row.runId) && optionalId(row.taskId) && typeof row.type==='string' &&
+    typeof row.source==='string' && !!row.payload && typeof row.payload==='object' && !Array.isArray(row.payload);
+};
 export type ApiInspection = {
   tasks:Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
   parentGraphNode:{parentRunId:string;nodeKey:string}|null;

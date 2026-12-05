@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { create } from 'zustand';
 import type { ApiRun as Run, ApiConversation as Conversation, ApiEvent as Event,
   ApiInspection as Inspection } from '../../src/shared-api.ts';
+import { isApiEvent } from '../../src/shared-api.ts';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
@@ -78,19 +79,25 @@ function useConnection() {
       await loadRuns(projectId);
       await loadConversations(projectId);
       await loadArtifacts(projectId);
-      const page = await request<{ events: Event[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${Number.MAX_SAFE_INTEGER}&limit=500`);
+      const page = await request<{ events: unknown[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${Number.MAX_SAFE_INTEGER}&limit=500`);
       if (closed) return;
+      if(!Array.isArray(page.events) || !page.events.every(isApiEvent) ||
+        page.events.some(event=>event.projectId!==projectId))throw new Error('invalid project event page');
       useView.getState().addEvents(page.events);
       const after = page.events.at(-1)?.sequence ?? 0;
       if (closed) return;
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       socket = new WebSocket(`${scheme}//${location.host}/api/events/stream?projectId=${encodeURIComponent(projectId)}&after=${after}`);
-      socket.onopen = () => useView.getState().set({ connected: true });
+      socket.onopen = () => {if(!closed && useView.getState().projectId===projectId)
+        useView.getState().set({ connected: true });};
       socket.onmessage = message => {
-        const event = JSON.parse(message.data) as Event;
+        if(closed || useView.getState().projectId!==projectId)return;
+        let event:unknown;try{event=JSON.parse(message.data);}catch{useView.getState().set({error:'Invalid event stream message'});return;}
+        if(!isApiEvent(event) || event.projectId!==projectId){useView.getState().set({error:'Invalid project event'});return;}
         useView.getState().addEvents([event]);
         if (refresh) clearTimeout(refresh);
         refresh = window.setTimeout(() => {
+          if(closed || useView.getState().projectId!==projectId)return;
           void loadRuns(projectId);
           const selected = useView.getState().runId;
           if (selected) { void loadRun(selected); void loadInspection(selected); void loadDiff(selected); void loadApplyPreview(selected); }
@@ -100,8 +107,9 @@ function useConnection() {
           void loadArtifacts(projectId);
         }, 250);
       };
-      socket.onclose = () => { useView.getState().set({ connected: false });
-        if (!closed) window.setTimeout(() => { if (!closed) void start(); }, 1000); };
+      socket.onclose = () => { if(!closed && useView.getState().projectId===projectId){
+        useView.getState().set({ connected: false });
+        window.setTimeout(() => { if (!closed) void start(); }, 1000); } };
     };
     void start().catch(error => useView.getState().set({ error: String(error) }));
     return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
@@ -240,9 +248,12 @@ function EventPanel() {
   const selected=rows.find(event=>event.id===selectedId);
   const loadOlder=async()=>{if(!projectId||loadingOlder||exhausted||older.length>=5000)return;
     const before=all[0]?.sequence;if(!before)return;setLoadingOlder(true);
-    try{const page=await request<{events:Event[]}>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${before}&limit=500`);
+    try{const page=await request<{events:unknown[]}>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${before}&limit=500`);
       if(useView.getState().projectId!==projectId)return;
-      setOlder(previous=>{const byId=new Map([...page.events,...previous,...events].map(event=>[event.id,event]));
+      if(!Array.isArray(page.events) || !page.events.every(isApiEvent) ||
+        page.events.some(event=>event.projectId!==projectId))throw new Error('invalid project event page');
+      const verified:Event[]=page.events;
+      setOlder(previous=>{const byId=new Map([...verified,...previous,...events].map(event=>[event.id,event]));
         return [...byId.values()].sort((a,b)=>a.sequence-b.sequence);});
       if(page.events.length<500)setExhausted(true);
     }catch(error){set({error:String(error)});}finally{setLoadingOlder(false);}};
