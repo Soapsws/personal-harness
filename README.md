@@ -17,14 +17,15 @@ The suite uses temporary Git repositories and mock backends. A live run consumes
 
 ## Standalone terminal
 
-Build the web client, then start the single local supervisor:
+Start the single local supervisor:
 
 ```sh
-pnpm web:build
-pnpm serve --data-dir .local/service --port 8787
+pnpm start
 ```
 
-Open the one-time loopback URL printed by the service. Register a clean Git repository path, create or choose a conversation, and select an explicit mode before `Run task`. `Ask (live)` is a separate read-only discussion action. `Mock demonstration` uses fixture responses and is labeled in the UI. The service binds `127.0.0.1`, requires a per-process token, and keeps work running if a browser panel closes. A restart preserves durable data but interrupts unfinished work for recovery. The default data directory, when `--data-dir` is omitted, is `~/.local/share/personal-harness`.
+Open the one-time loopback URL printed by the service. Register a clean Git repository path, create or choose a conversation, and select an explicit mode before `Run task`. For a no-model first check, leave **Mock demonstration** selected. The mock records a completed run and evidence, but does not perform the requested coding work. `Ask (live)` and Modes 1–4 use the signed-in Codex account, so leave them unused while live runs are deferred. The service binds `127.0.0.1`, requires a per-process token, and keeps work running if a browser panel closes. A restart preserves durable data but interrupts unfinished work for recovery. The default data directory is `~/.local/share/personal-harness`.
+
+For a separate local data directory or port, use `pnpm serve --data-dir PATH --port PORT` after `pnpm web:build`.
 
 Accepted candidate commits stay in isolated worktrees. The terminal's apply preview checks the primary checkout and asks for a separate confirmation before fast-forwarding it. A proposed scope change creates a linked follow-up draft; it does not rewrite an active request.
 
