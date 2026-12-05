@@ -23,7 +23,7 @@ import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import type { AgentBackend } from './core.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
-  conversationId?: string };
+  conversationId?: string; sourceAmendmentId?: string };
 const safeEqual = (a: string, b: string) => {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
@@ -245,8 +245,10 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     let run: ReturnType<Store['run']>;
     try { run = store.run((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown run' }); }
-    return store.db.prepare(`SELECT id,run_id AS runId,content,created_at AS createdAt,'proposed' AS status
-      FROM scope_amendments WHERE run_id=? ORDER BY rowid DESC LIMIT 100`).all(run.id);
+    return store.db.prepare(`SELECT a.id,a.run_id AS runId,a.content,a.created_at AS createdAt,
+      'proposed' AS status, GROUP_CONCAT(o.run_id) AS followUpRunIds
+      FROM scope_amendments a LEFT JOIN run_origins o ON o.amendment_id=a.id
+      WHERE a.run_id=? GROUP BY a.id ORDER BY a.rowid DESC LIMIT 100`).all(run.id);
   });
   app.post('/api/runs/:id/amendments', { schema: { body: commandSchemas.proposeAmendment } },
     async (request, reply) => {
@@ -281,6 +283,9 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       tasks,
       parentGraphNode: store.db.prepare(`SELECT parent_run_id AS parentRunId,node_key AS nodeKey
         FROM mode4_nodes WHERE child_run_id=? LIMIT 1`).get(runId) ?? null,
+      sourceAmendment: store.db.prepare(`SELECT a.id,a.run_id AS sourceRunId,a.content
+        FROM run_origins o JOIN scope_amendments a ON a.id=o.amendment_id WHERE o.run_id=?`)
+        .get(runId) ?? null,
       graph: store.db.prepare(`SELECT node_key AS nodeKey,request,scope,kind,required,dependencies_json AS dependenciesJson,
         state,selected_mode AS selectedMode,child_run_id AS childRunId,candidate_commit AS candidateCommit
         FROM mode4_nodes WHERE parent_run_id=? ORDER BY rowid`).all(runId),
@@ -522,20 +527,38 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try {
       input = { projectId: stringField(request.body, 'projectId', 200),
         request: stringField(request.body, 'request', 32000), key: stringField(request.body, 'key', 200),
-        mode: (request.body as any)?.mode, conversationId: (request.body as any)?.conversationId };
+        mode: (request.body as any)?.mode, conversationId: (request.body as any)?.conversationId,
+        sourceAmendmentId:(request.body as any)?.sourceAmendmentId };
       if (![1, 2, 3, 4, 'mock'].includes(input.mode)) throw new Error('invalid mode');
       store.projectPath(input.projectId);
       if (input.conversationId !== undefined) {
         const conversation = new ConversationService(store).read(stringField(request.body, 'conversationId', 200));
         if (conversation.projectId !== input.projectId) throw new Error('conversation belongs to another project');
       }
+      if (input.sourceAmendmentId !== undefined) {
+        const amendment=store.db.prepare(`SELECT r.project_id AS projectId,r.state
+          FROM scope_amendments a JOIN runs r ON r.id=a.run_id WHERE a.id=?`).get(
+            stringField(request.body,'sourceAmendmentId',100)) as {projectId:string;state:string}|undefined;
+        if (!amendment || amendment.projectId!==input.projectId) throw new Error('invalid source amendment');
+        if (amendment.state==='ACTIVE') throw new Error('source run must finish or be interrupted before follow-up');
+      }
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    const linkOrigin=(runId:string)=>{
+      if(!input.sourceAmendmentId)return;
+      const existing=store.db.prepare('SELECT amendment_id AS amendmentId FROM run_origins WHERE run_id=?')
+        .get(runId) as {amendmentId:string}|undefined;
+      if(existing && existing.amendmentId!==input.sourceAmendmentId) throw new Error('run origin conflict');
+      if(!existing)store.db.prepare('INSERT INTO run_origins VALUES (?,?,?)')
+        .run(runId,input.sourceAmendmentId,new Date().toISOString());
+    };
     const operation = `${input.projectId}:${input.key}`;
     if (active.has(operation)) {
       const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
         .get(input.projectId, input.key) as { id: string } | undefined;
       if (row && input.conversationId)
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
+      if (row) try { linkOrigin(row.id); }
+        catch(error){return reply.code(409).send({error:String(error)});}
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     }
     let backend: CodexModeBackend | undefined;
@@ -551,6 +574,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         .get(input.projectId, input.key) as { id: string } | undefined;
       if (row && input.conversationId)
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
+      if (row) linkOrigin(row.id);
       active.set(operation, job);
       if (row) activeRuns.set(row.id, job);
       if (row && backend) activeImplementations.set(row.id,backend);

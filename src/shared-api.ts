@@ -12,6 +12,7 @@ export type ApiEvent = {id:string;sequence:number;at:string;projectId:string;run
 export type ApiInspection = {
   tasks:Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
   parentGraphNode:{parentRunId:string;nodeKey:string}|null;
+  sourceAmendment:{id:string;sourceRunId:string;content:string}|null;
   graph:Array<{nodeKey:string;request:string;scope:string;kind:string;state:string;required:number;
     dependenciesJson:string;selectedMode:number|null;childRunId:string|null;candidateCommit:string|null}>;
   invocations:Array<{id:string;taskId:string;role:string;backend:string;sessionId:string|null;status:string;

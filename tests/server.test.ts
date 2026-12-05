@@ -167,6 +167,14 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload:{id:amendment.id,content:'Different scope'}})).statusCode,409);
     assert.equal((await app.inject({method:'GET',url:amendmentUrl,headers})).json().length,1);
     assert.equal(store.run(liveTask.runId).originalRequest,'Interrupt this fixture task');
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,payload:{projectId,
+      request:'Unknown origin',key:'bad-follow-up',mode:'mock',sourceAmendmentId:'missing'}})).statusCode,400);
+    const followUp=(await app.inject({method:'POST',url:'/api/runs',headers,payload:{projectId,
+      request:'Follow-up fixture task',key:'follow-up-one',mode:'mock',sourceAmendmentId:amendment.id}})).json();
+    assert.equal((await app.inject({method:'GET',url:`/api/runs/${followUp.runId}/inspection`,headers}))
+      .json().sourceAmendment.sourceRunId,liveTask.runId);
+    assert.match((await app.inject({method:'GET',url:amendmentUrl,headers})).json()[0].followUpRunIds,
+      new RegExp(followUp.runId));
     const composed=(await app.inject({method:'POST',url:'/api/runs',headers,
       payload:{projectId,request:'Compose this fixture task',key:'interrupt-mode4',mode:4}})).json();
     await new Promise<void>((resolve,reject)=>{

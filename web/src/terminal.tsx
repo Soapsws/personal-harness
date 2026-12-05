@@ -11,10 +11,10 @@ type Project = { id: string; repoPath: string; createdAt: string };
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
-type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;status:'proposed'};
+type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;status:'proposed';followUpRunIds:string|null};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
-  draft:string; executionMode:string; composerBusy:boolean;
+  draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
   conversations:Conversation[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
@@ -22,7 +22,7 @@ type View = { projectId: string | null; runId: string | null; conversationId:str
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
-  draft:'',executionMode:'mock',composerBusy:false,
+  draft:'',draftSourceAmendmentId:null,executionMode:'mock',composerBusy:false,
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
@@ -140,7 +140,8 @@ function ProjectPanel() {
 function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
-  const prompt=useView(v=>v.draft),mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
+  const prompt=useView(v=>v.draft),sourceAmendmentId=useView(v=>v.draftSourceAmendmentId);
+  const mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
   const setPrompt=(draft:string)=>set({draft}),setMode=(executionMode:string)=>set({executionMode});
   const setBusy=(composerBusy:boolean)=>set({composerBusy});
   const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
@@ -154,7 +155,7 @@ function ConversationPanel() {
   const ask=async()=>{if(!projectId||!prompt.trim()||busy)return;setBusy(true);
     try{const id=await ensureConversation();await request(`/api/conversations/${encodeURIComponent(id)}/messages`,{
       method:'POST',body:JSON.stringify({message:prompt,messageId:crypto.randomUUID()})});
-      setPrompt('');await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
+      set({draft:'',draftSourceAmendmentId:null});await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
   const resumeDiscussion=async(messageId:string)=>{if(!conversationId)return;try{
     await request(`/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/resume`,{
       method:'POST',body:JSON.stringify({answer:chatAnswers[messageId]})});
@@ -167,8 +168,10 @@ function ConversationPanel() {
     if (!projectId || !prompt.trim() || busy) return;
     setBusy(true);
     try { const id=await ensureConversation();const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
-      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode),conversationId:id }) });
-      set({ runId: started.runId }); setPrompt(''); await Promise.all([loadRuns(projectId),loadConversation(id)]); }
+      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode),conversationId:id,
+      ...(sourceAmendmentId?{sourceAmendmentId}:{}) }) });
+      set({ runId: started.runId,draft:'',draftSourceAmendmentId:null });
+      await Promise.all([loadRuns(projectId),loadConversation(id)]); }
     catch (error) { set({ error: String(error) }); } finally { setBusy(false); }
   };
   return <div className="conversation"><div className="transcript">
@@ -189,7 +192,9 @@ function ConversationPanel() {
       {run.tasks.map(task => <p key={task.id}>{task.phase} · {task.state}{task.reasonCode ? ` · ${task.reasonCode}` : ''}</p>)}
       {run.tasks.some(task=>task.candidateCommit) && <p>Candidate: <code>{run.tasks.find(task=>task.candidateCommit)?.candidateCommit}</code></p>}</div></>
       : !conversation?.messages.length && <div className="empty">Ask a question, or start a task in the selected repository.</div>}
-    </div><div className="composer"><textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
+    </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Follow-up linked to scope change {short(sourceAmendmentId)}. The source run must be terminal.</small>
+      <button className="subtle" onClick={()=>set({draftSourceAmendmentId:null})}>Remove link</button></div>}
+    <textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
       onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="mock">Mock demonstration</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
       <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
@@ -266,6 +271,8 @@ function InspectorPanel() {
   const selected = events.filter(e=>e.runId===run?.id);
   return <div className="panel pad"><h2>Inspector</h2>{run ? <><div className="metric"><span>RUN</span><code>{run.id}</code></div>
     <div className="metric"><span>STATE</span><b>{run.state}</b></div><div className="metric"><span>EVENTS IN CACHE</span><b>{selected.length}</b></div>
+    {inspection?.sourceAmendment && <div className="detail stack"><b>Follow-up to run {short(inspection.sourceAmendment.sourceRunId)}</b>
+      <small>Scope change: {inspection.sourceAmendment.content}</small></div>}
     {invocation && <div className="inspector-focus"><button className="subtle close" aria-label="Clear agent selection"
       onClick={()=>set({selectedInvocationId:null})}>×</button><h2>{invocation.role} · {invocation.status}</h2>
       <small>Task {invocation.taskId}</small><small>Backend {invocation.backend} · Session {invocation.sessionId??'unavailable'}</small>
@@ -397,7 +404,8 @@ function ControlsPanel() {
       `/api/runs/${encodeURIComponent(runId)}/amendments`));
   }catch(error){set({error:String(error)});}};
   const draftFollowUp=(item:ScopeAmendment)=>{if(!run)return;
-    set({draft:`Follow-up to run ${run.id}.\n\nOriginal request:\n${run.originalRequest}\n\nScope change:\n${item.content}`});
+    set({draft:`Follow-up to run ${run.id}.\n\nOriginal request:\n${run.originalRequest}\n\nScope change:\n${item.content}`,
+      draftSourceAmendmentId:item.id});
     setDrafted(true);};
   const answer=async (id:string) => { try { await request(`/api/human-requests/${encodeURIComponent(id)}/answer`,{
     method:'POST',body:JSON.stringify({answer:answers[id]})}); if(runId) await loadInspection(runId); }
@@ -438,7 +446,8 @@ function ControlsPanel() {
       value={amendment} onChange={event=>setAmendment(event.target.value)} maxLength={4000}/>
       <button disabled={!amendment.trim()} onClick={()=>void recordAmendment()}>Record proposed change</button></>}
     {amendments.map(item=><div className="detail stack" key={item.id}><small>{time(item.createdAt)} · Proposed for run {short(item.runId)}</small>
-      <p>{item.content}</p><button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
+      <p>{item.content}</p>{item.followUpRunIds && <small>Follow-up runs: {item.followUpRunIds.split(',').map(short).join(', ')}</small>}
+      <button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
     {drafted && <p className="muted">Draft copied to Conversation. Review it and select an execution mode before starting the new task.</p>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>

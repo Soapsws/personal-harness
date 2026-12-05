@@ -12,7 +12,7 @@ export const commandSchemas = {
     ['message', 'messageId']),
   resumeDiscussion: object({ answer: text(4000) }, ['answer']),
   startRun: object({ projectId: text(200), request: text(32_000), key: text(200),
-    mode: { enum: [1, 2, 3, 4, 'mock'] }, conversationId: text(200) },
+    mode: { enum: [1, 2, 3, 4, 'mock'] }, conversationId: text(200), sourceAmendmentId:text(100) },
     ['projectId', 'request', 'key', 'mode']),
   answerHuman: object({ answer: text(4000) }, ['answer']),
   retryRun: object({ key: text(200) }, ['key']),
