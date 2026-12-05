@@ -20,10 +20,13 @@ export class Mode4CodexLeaves implements Mode4LeafExecutor {
         return typeof value === 'function' ? value.bind(target) : value;
       } });
       const run = input.mode === 1
-        ? await new Mode1Controller(this.store, backend).run(input.projectId, input.request, input.key, undefined, input.baseCommit)
+        ? await new Mode1Controller(this.store, backend).run(input.projectId, input.request, input.key,
+          undefined, input.baseCommit, input.minimumMode)
         : input.mode === 2
-          ? await new Mode2Controller(this.store, backend).run(input.projectId, input.request, input.key, undefined, undefined, input.baseCommit)
-          : await new Mode3Controller(this.store, backend).run(input.projectId, input.request, input.key, undefined, undefined, input.baseCommit);
+          ? await new Mode2Controller(this.store, backend).run(input.projectId, input.request, input.key,
+            undefined, undefined, input.baseCommit, input.minimumMode)
+          : await new Mode3Controller(this.store, backend).run(input.projectId, input.request, input.key,
+            undefined, undefined, input.baseCommit, input.minimumMode);
       const task = run.tasks[0];
       const findings = input.mode === 2 ? this.store.openFindings(task.id).map(f => f.description) :
         input.mode === 3 ? (this.store.db.prepare("SELECT evidence_json FROM mode3_defects WHERE task_id=? AND status='open'")

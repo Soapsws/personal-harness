@@ -11,6 +11,9 @@ import { validateCheckpointReview, validatePlan, validateQuestions, validateTest
 import { chooseMode, validateDecision, type Mode } from './router.ts';
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
+import { contextPackage } from './context-broker.ts';
+import { PlaybookService } from './learning.ts';
+import { HandoffService } from './handoff.ts';
 
 const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
 const now = () => new Date().toISOString();
@@ -229,17 +232,17 @@ export class Mode3Controller {
     return advice.guidance;
   }
   async run(projectId: string, request: string, key: string, ownerOverride?: Mode,
-    onStagnation?: Mode3StagnationAdvice, baseCommit?: string) {
+    onStagnation?: Mode3StagnationAdvice, baseCommit?: string, minimumMode?: Mode) {
     const created = this.store.createRun(projectId, request, key, 'mode3');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
     try {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
       const contextInvocation = await this.invoke(taskId, 'context', () => this.backend.classify({ taskId, request,
-        projectPath: this.store.projectPath(projectId), artifactCatalog: this.store.artifactCatalog(projectId) }), projectId, runId);
+        projectPath: this.store.projectPath(projectId), ...contextPackage(this.store, projectId, taskId, request) }), projectId, runId);
       const decision = validateDecision(contextInvocation.result, taskId, ref => this.store.validArtifact(projectId, ref));
       if (decision.dependencies.length) throw new Error('root Mode 3 routing cannot declare dependencies');
-      const selection = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }, ownerOverride);
+      const selection = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }, ownerOverride, minimumMode);
       this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
       this.store.transition(taskId, 'ROUTING', 'READY');
       if (selection.selectedMode !== 3) {
@@ -275,11 +278,12 @@ export class Mode3Controller {
         maxRounds: this.store.config.mode3MaxRounds, maxTests: this.store.config.mode3MaxTests,
         maxTestRuns: this.store.config.mode3MaxTestRuns });
       const context: Mode3Context = { taskId, request, acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs };
+      const playbook = new PlaybookService(this.store).retrieve(projectId, request, 'development', 3);
       const ledger = new EnergyLedger(this.store, taskId); ledger.initialize(this.store.config.mode3Energy);
       let workerGuidance: string | null = null, adversaryGuidance: string | null = null;
       const author = (round: number, priorOutcomes: TestOutcome[], guidance: string | null) => this.invoke(taskId, 'adversary',
         () => this.backend.authorTests({ ...context, baselinePath, artifactPath, isolationProfilePath: profilePath,
-          round, priorOutcomes, energy: ledger.current(), continuationGuidance: guidance }), projectId, runId);
+          round, priorOutcomes, energy: ledger.current(), continuationGuidance: guidance, playbook }), projectId, runId);
       const initialTestsPromise = author(1, [], null).then(value => ({ value }), error => ({ error }));
       const questionsResult = await this.invoke(taskId, 'worker', () => this.backend.questions({ ...context, workspacePath: workspace.path }), projectId, runId);
       const questions = validateQuestions(questionsResult.result);
@@ -350,7 +354,10 @@ export class Mode3Controller {
           }
         }
         this.store.checkpoint(taskId, 'mode3_checkpoint_accepted', { ordinal: checkpoint.ordinal, candidateCommit: this.store.task(taskId).candidateCommit });
-        if (checkpoint !== plan.checkpoints.at(-1)) this.store.transition(taskId, 'VERIFYING', 'RUNNING');
+        if (checkpoint !== plan.checkpoints.at(-1)) {
+          await new HandoffService(this.store).recycleWorkerIfNeeded(taskId, workspace.path, this.backend);
+          this.store.transition(taskId, 'VERIFYING', 'RUNNING');
+        }
       }
       const finalCheckpoint = plan.checkpoints.at(-1)!;
       while (ledger.current() >= ledger.policy().exhaustedBelow || ledger.openDefects().length ||

@@ -38,6 +38,11 @@ test('confidence gate escalates plausible modes, excludes unsuitable Mode 4, and
   assert.equal(chooseMode(decision, policy, 1).selectedMode, 1);
   const four = { ...decision, scores: { 1: 0.1, 2: 0.2, 3: 0.25, 4: 0.45 }, mode4Suitable: false };
   assert.equal(chooseMode(four, policy).selectedMode, 3);
+  const simple = defaultMode1Decision('t');
+  const composition = chooseMode(simple, policy, undefined, 2);
+  assert.equal(composition.selectedMode, 2);
+  assert.equal(composition.source, 'composition_policy');
+  assert.throws(() => chooseMode(simple, policy, 1, 2), /below required/);
 });
 
 test('Mode 1 edits a worktree, records worker evidence, freezes mode, and invokes no reviewer', async () => {

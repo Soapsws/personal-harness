@@ -15,7 +15,7 @@ export interface RoutingDecision {
 }
 
 export interface RoutingPolicy { version: string; margin: number }
-export interface RouteSelection { selectedMode: Mode; source: 'confidence_gate' | 'owner_override'; policy: RoutingPolicy; rationale: string }
+export interface RouteSelection { selectedMode: Mode; source: 'confidence_gate' | 'owner_override' | 'composition_policy'; policy: RoutingPolicy; rationale: string }
 
 const modes: Mode[] = [1, 2, 3, 4];
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -47,13 +47,20 @@ export function validateDecision(raw: unknown, expectedTaskId: string, validArti
   return raw as unknown as RoutingDecision;
 }
 
-export function chooseMode(decision: RoutingDecision, policy: RoutingPolicy, ownerOverride?: Mode): RouteSelection {
+export function chooseMode(decision: RoutingDecision, policy: RoutingPolicy, ownerOverride?: Mode,
+  minimumMode?: Mode): RouteSelection {
   if (!policy.version.trim() || !Number.isFinite(policy.margin) || policy.margin < 0 || policy.margin > 1)
     throw new Error('invalid routing policy');
   if (ownerOverride !== undefined && !mode(ownerOverride)) throw new Error('invalid owner override');
+  if (minimumMode !== undefined && !mode(minimumMode)) throw new Error('invalid composition minimum mode');
+  if (ownerOverride !== undefined && minimumMode !== undefined && ownerOverride < minimumMode)
+    throw new Error('owner override is below required composition verification mode');
   if (ownerOverride !== undefined) return { selectedMode: ownerOverride, source: 'owner_override', policy, rationale: 'Explicit owner override before execution' };
   const admissible = modes.filter(m => m !== 4 || decision.mode4Suitable);
   const leading = Math.max(...admissible.map(m => decision.scores[m]));
   const selectedMode = admissible.filter(m => decision.scores[m] >= leading - policy.margin - 1e-12).at(-1)!;
+  if (minimumMode !== undefined && selectedMode < minimumMode)
+    return { selectedMode: minimumMode, source: 'composition_policy', policy,
+      rationale: `Composition child requires at least Mode ${minimumMode} before execution` };
   return { selectedMode, source: 'confidence_gate', policy, rationale: `Highest admissible mode within ${policy.margin} of leading score` };
 }

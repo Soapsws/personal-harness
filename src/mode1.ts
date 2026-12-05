@@ -9,6 +9,8 @@ export interface ContextInput {
   request: string;
   projectPath: string;
   artifactCatalog: Array<ArtifactRef & { title: string; kind: string }>;
+  retrievedArtifacts?: Array<{ ref: ArtifactRef; title: string; summary: string; content: string }>;
+  similarExperience?: Array<{ taskId: string; mode: number | null; outcome: string; reasonCode: string | null; overlap: number }>;
 }
 export interface WorkerInput {
   taskId: string;
@@ -29,6 +31,7 @@ export interface WorkerReport {
 export interface ModeAgentBackend {
   classify(input: ContextInput): Promise<unknown>;
   implementMode1(input: WorkerInput): Promise<unknown>;
+  recycleRole?(role: 'worker', workspacePath: string, handoff: string): Promise<string>;
   drainTelemetry?(): { sessionId: string | null; events: Array<{ method: string; threadId?: string; turnId?: string }>;
     tokenSamples: Array<{ threadId: string; turnId: string; total: unknown; last: unknown }> };
 }

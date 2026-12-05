@@ -3,6 +3,7 @@ import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './r
 import { candidateFingerprint, validateWorkerReport, type ModeAgentBackend } from './mode1.ts';
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
+import { contextPackage } from './context-broker.ts';
 
 function git(path: string, ...args: string[]) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -32,7 +33,8 @@ export class Mode1Controller {
     for (const tokens of sample.tokenSamples) this.store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
   }
 
-  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, baseCommit?: string) {
+  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, baseCommit?: string,
+    minimumMode?: Mode) {
     const created = this.store.createRun(projectId, request, key, 'mode1');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
@@ -41,14 +43,14 @@ export class Mode1Controller {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
       invocationId = this.store.recordInvocation(taskId, 'context', 'mode', 'running');
       const raw = await this.backend.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
-        artifactCatalog: this.store.artifactCatalog(projectId) });
+        ...contextPackage(this.store, projectId, taskId, request) });
       this.captureTelemetry(projectId, runId, taskId, invocationId);
       this.store.finishInvocation(invocationId, 'completed'); invocationId = null;
       const decision = validateDecision(raw, taskId, ref => this.store.validArtifact(projectId, ref));
       this.store.appendEvent(projectId, runId, taskId, 'routing.proposed', 'engine', { decision });
       if (decision.dependencies.length) throw new Error('root Mode 1 routing cannot declare dependencies');
       const policy: RoutingPolicy = { version: 'pilot-v1', margin: this.store.config.routingMargin };
-      const selection = chooseMode(decision, policy, ownerOverride);
+      const selection = chooseMode(decision, policy, ownerOverride, minimumMode);
       this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
       this.store.transition(taskId, 'ROUTING', 'READY');
       if (selection.selectedMode !== 1) {

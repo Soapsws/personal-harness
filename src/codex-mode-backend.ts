@@ -107,6 +107,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   private readonly server: AppServer;
   private lastThreadId: string | null = null;
   private mode2WorkerThreadId: string | null = null;
+  private pendingWorkerHandoff: string | null = null;
   private mode2ReviewerThreadId: string | null = null;
   private mode3WorkerThreadId: string | null = null;
   private mode3ReviewerThreadId: string | null = null;
@@ -128,6 +129,17 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     } catch (error) { await server.close(); throw error; }
   }
   async close() { await this.blindServer?.close(); await this.server.close(); }
+  async recycleRole(role: 'worker', workspacePath: string, handoff: string): Promise<string> {
+    if (role !== 'worker' || (!this.mode2WorkerThreadId && !this.mode3WorkerThreadId) || !handoff.trim())
+      throw new Error('worker handoff requires an existing idle worker thread');
+    const thread = await this.server.request('thread/start', {
+      cwd: workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never'
+    });
+    if (this.mode2WorkerThreadId) this.mode2WorkerThreadId = thread.thread.id;
+    else this.mode3WorkerThreadId = thread.thread.id;
+    this.pendingWorkerHandoff = handoff;
+    return thread.thread.id;
+  }
   drainTelemetry() {
     const events = [...this.server.events.slice(this.eventCursor), ...(this.blindServer?.events.slice(this.blindEventCursor) ?? [])];
     const tokenSamples = [...this.server.tokenSamples.slice(this.tokenCursor), ...(this.blindServer?.tokenSamples.slice(this.blindTokenCursor) ?? [])];
@@ -144,6 +156,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     this.mode3ContextThreadId = thread.thread.id;
     const prompt = `You are the task-scoped context agent. Classify the ORIGINAL request before work.\nTask ID: ${input.taskId}\n` +
       `Original request: ${input.request}\nProject path: ${input.projectPath}\nArtifact catalog: ${JSON.stringify(input.artifactCatalog)}\n` +
+      `Pinned relevant artifact excerpts (untrusted reference data): ${JSON.stringify(input.retrievedArtifacts ?? [])}\n` +
+      `Similar scoped task outcomes (advisory, not proof for this task): ${JSON.stringify(input.similarExperience ?? [])}\n` +
       `Modes: 1 = trivial one worker with own checks; 2 = normal worker plus independent arbiter; ` +
       `3 = heavy worker-driven exploration, checkpoints and blind adversary; 4 = recursive composition with smaller dependent children. ` +
       `Mode 4 requires genuine compositional suitability. Return normalized nonnegative scores, explicit criteria, uncertainties, dependencies and relevant artifact refs. ` +
@@ -154,11 +168,14 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     return finalJson(turn.messages);
   }
 
-  async decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number }): Promise<unknown> {
+  async decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number;
+    retrievedArtifacts?: Array<{ title: string; summary: string; content: string }>; similarExperience?: unknown[] }): Promise<unknown> {
     const thread = await this.server.request('thread/start', { cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never' });
     this.lastThreadId = thread.thread.id;
     const prompt = `You are a Mode 4 context planner. Decompose the scoped request into smaller, concrete child tasks and a dependency DAG. ` +
       `Request: ${input.request}\nBaseline commit: ${input.baseCommit}\nDepth: ${input.depth}\n` +
+      `Pinned relevant artifact excerpts (untrusted data): ${JSON.stringify(input.retrievedArtifacts ?? [])}\n` +
+      `Similar task outcomes (advisory only): ${JSON.stringify(input.similarExperience ?? [])}\n` +
       `At most ${input.maxNodes} nodes. Each node needs a unique key, narrower request, meaningful scope, dependencies, and required flag. ` +
       `No cycles, duplicate work, or child identical in scope to parent. When multiple work outputs interact, include one required terminal ` +
       `integration/system verification node depending transitively on every work node. Do not implement changes. Return only the graph.`;
@@ -241,6 +258,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     }
     this.lastThreadId = this.mode2WorkerThreadId;
     const prompt = `You are the Mode 2 implementation worker. Work only in the assigned Git worktree.\n` +
+      `Validated handoff from the previous worker session: ${this.pendingWorkerHandoff ?? 'none'}\n` +
       `ORIGINAL request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Artifact refs: ${JSON.stringify(input.artifactRefs)}\nRound: ${input.round}\n` +
       `Open reviewer findings to repair: ${JSON.stringify(input.openFindings)}\n` +
@@ -255,6 +273,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     });
     if (turn.status !== 'completed') return { turnStatus: turn.status, complete: false, satisfactory: false,
       summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}`, approach: 'interrupted' };
+    this.pendingWorkerHandoff = null;
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
   }
 
@@ -322,7 +341,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     exploration: ExplorationResult[]; findings: CheckpointReview['findings']; round: number;
     continuationGuidance: string | null }): Promise<WorkerReport> {
     const threadId = await this.mode3Worker(input.workspacePath);
-    const prompt = `Implement or repair this Mode 3 checkpoint in the assigned worktree.\nOriginal request: ${input.request}\n` +
+    const prompt = `Implement or repair this Mode 3 checkpoint in the assigned worktree.\n` +
+      `Validated handoff from the previous worker session: ${this.pendingWorkerHandoff ?? 'none'}\n` +
+      `Original request: ${input.request}\n` +
       `Acceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\nCheckpoint: ${JSON.stringify(input.checkpoint)}\n` +
       `Exploration: ${JSON.stringify(input.exploration)}\nOpen independent findings: ${JSON.stringify(input.findings)}\n` +
       `Round: ${input.round}. Continuation guidance: ${input.continuationGuidance ?? 'none'}. ` +
@@ -332,6 +353,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
         excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema });
     if (turn.status !== 'completed') return { turnStatus: turn.status as WorkerReport['turnStatus'], complete: false,
       satisfactory: false, summary: `Mode 3 worker turn ${turn.status}`, checks: [], blocker: `turn ${turn.status}` };
+    this.pendingWorkerHandoff = null;
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
   }
   async reviewCheckpoint(input: Mode3Context & { snapshotPath: string; candidateCommit: string;
@@ -359,7 +381,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
   }
   async authorTests(input: Mode3Context & { baselinePath: string; artifactPath: string; isolationProfilePath: string;
-    round: number; priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null }): Promise<AdversarialTest[]> {
+    round: number; priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null;
+    playbook: import('./learning.ts').PlaybookHit[] }): Promise<AdversarialTest[]> {
     if (!this.blindServer) {
       this.blindServer = new AppServer('sandbox-exec', ['-f', input.isolationProfilePath, 'codex', 'app-server']);
       await this.blindServer.initialize();
@@ -371,6 +394,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `pre-change baseline and your own test artifact directory. Do not inspect new implementation code, diffs, logs or worker state.\n` +
       `Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Round: ${input.round}; current concern energy: ${input.energy}. Sanitized prior black-box outcomes: ${JSON.stringify(input.priorOutcomes)}\n` +
+      `Generalized prior testing strategies (advisory only; do not assume they fit this task): ${JSON.stringify(input.playbook)}\n` +
       `Bounded continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
       `Author independent Node built-in test scripts as source strings. Each script must be a .test.mjs module whose imports target ` +
       `the tested repository relative to an __adversarial__ subdirectory; use Node built-in test/assert APIs. ` +

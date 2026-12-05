@@ -47,6 +47,35 @@ test('independent reviewer rejects first candidate and approves a repaired snaps
   } finally { store.close(); f.cleanup(); }
 });
 
+test('worker thread recycles at a safe rejected-review checkpoint without resetting findings', async () => {
+  const f = fixture({ threadRecycleInputTokens: 1000, threadRecycleMinCheckpoints: 2 });
+  const store = new Store(f.config);
+  try {
+    class RecyclingBackend extends MockMode2Backend {
+      recycled = 0;
+      async recycleRole(role: 'worker', _path: string, handoff: string) {
+        assert.equal(role, 'worker');
+        assert.ok(handoff.includes('value is incorrect'));
+        this.recycled++;
+        return 'new-worker';
+      }
+      drainTelemetry() {
+        const worker = this.roles.at(-1) === 'worker';
+        const threadId = worker ? (this.recycled ? 'new-worker' : 'old-worker') : 'reviewer';
+        return { sessionId: threadId, events: [], tokenSamples: worker ? [{ threadId,
+          turnId: 'turn', total: { totalTokens: 2000 }, last: { inputTokens: this.recycled ? 100 : 2000 } }] : [] };
+      }
+    }
+    const backend = new RecyclingBackend([{ content: 'wrong\n' }, { content: 'correct\n' }],
+      [input => review(input, false), input => review(input, true, [], ['value'])]);
+    const run = await new Mode2Controller(store, backend).run(store.registerProject(f.repo), 'Set correct value', 'recycle');
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal(backend.recycled, 1);
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM thread_handoffs WHERE status='active'").get() as any).n, 1);
+    assert.equal(store.openFindings(run.tasks[0].id).length, 0);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('reported approval cannot hide an unresolved finding or a failed check', async () => {
   const f = fixture({ maxRetries: 1 }); const store = new Store(f.config);
   try {

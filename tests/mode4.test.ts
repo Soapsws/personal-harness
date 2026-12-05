@@ -34,7 +34,10 @@ const integration = (...dependencies: string[]) =>
     dependencies, required: true });
 class Context implements Mode4ContextBackend {
   plans = new Map<string, Mode4Plan>();
+  classifyFailures = new Map<string, number>();
   async classify({ taskId, request }: { taskId: string; request: string }) {
+    const failures = this.classifyFailures.get(request) ?? 0;
+    if (failures > 0) { this.classifyFailures.set(request, failures - 1); throw new Error('transient context timeout'); }
     return decision(taskId, request.startsWith('Compose') ? 4 :
       request.startsWith('Integrate') || request.startsWith('Recheck integrated') || request.startsWith('Sweep') ? 2 : 1);
   }
@@ -178,5 +181,23 @@ test('integration failure creates scoped repair and required recheck without era
     assert.equal(nodes.find(n => n.node_key === 'integration').required, 0);
     assert.equal((store.db.prepare('SELECT revision FROM mode4_graphs WHERE run_id=?').get(run.id) as any).revision, 2);
     assert.equal(leaves.completed.at(-1)?.startsWith('Recheck integrated'), true);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('new recovery attempt reuses accepted child commits and retries pending integration', async () => {
+  const f = fixture(), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose recover', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    context.classifyFailures.set('Integrate outputs', 2);
+    const project = store.registerProject(f.repo), controller = new Mode4Controller(store, context, leaves);
+    const failed = await controller.run(project, 'Compose recover', 'failed');
+    assert.equal(failed.state, 'FAILED');
+    assert.deepEqual(leaves.starts, ['Build A', 'Build B']);
+    const recovered = await controller.retryFrom(failed.id, 'retry');
+    assert.equal(recovered.state, 'SATISFIED');
+    assert.equal(store.run(failed.id).state, 'FAILED');
+    assert.deepEqual(leaves.starts, ['Build A', 'Build B', 'Integrate outputs']);
+    assert.notEqual(recovered.id, failed.id);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM mode4_graphs').get() as any).n, 2);
   } finally { store.close(); f.cleanup(); }
 });

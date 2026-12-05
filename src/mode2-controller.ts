@@ -6,6 +6,8 @@ import { validateMode2WorkerReport, validateReviewReport, type Finding, type Mod
 import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './router.ts';
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
+import { contextPackage } from './context-broker.ts';
+import { HandoffService } from './handoff.ts';
 
 function git(path: string, ...args: string[]) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -56,7 +58,8 @@ export class Mode2Controller {
     return { commit, fingerprint };
   }
 
-  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, onStagnation?: StagnationAdvice, baseCommit?: string) {
+  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, onStagnation?: StagnationAdvice,
+    baseCommit?: string, minimumMode?: Mode) {
     const created = this.store.createRun(projectId, request, key, 'mode2');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
@@ -65,14 +68,14 @@ export class Mode2Controller {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
       invocationId = this.store.recordInvocation(taskId, 'context', 'mode2', 'running');
       const rawDecision = await this.backend.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
-        artifactCatalog: this.store.artifactCatalog(projectId) });
+        ...contextPackage(this.store, projectId, taskId, request) });
       this.captureTelemetry(projectId, runId, taskId, invocationId);
       this.store.finishInvocation(invocationId, 'completed'); invocationId = null;
       const decision = validateDecision(rawDecision, taskId, ref => this.store.validArtifact(projectId, ref));
       this.store.appendEvent(projectId, runId, taskId, 'routing.proposed', 'engine', { decision });
       if (decision.dependencies.length) throw new Error('root Mode 2 routing cannot declare dependencies');
       const policy: RoutingPolicy = { version: 'pilot-v1', margin: this.store.config.routingMargin };
-      const selection = chooseMode(decision, policy, ownerOverride);
+      const selection = chooseMode(decision, policy, ownerOverride, minimumMode);
       this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
       this.store.transition(taskId, 'ROUTING', 'READY');
       if (selection.selectedMode !== 2) {
@@ -145,6 +148,7 @@ export class Mode2Controller {
           } else guidance = null;
         }
         previousSignature = verdict.signature;
+        await new HandoffService(this.store).recycleWorkerIfNeeded(taskId, workspace.path, this.backend);
         this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
         round++;
       }

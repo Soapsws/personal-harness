@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 11) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 12) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -257,6 +257,15 @@ export class Store {
       if (!columns.has('recommendation')) this.db.exec('ALTER TABLE human_requests ADD COLUMN recommendation TEXT');
       this.db.exec('PRAGMA user_version = 11');
     }
+    if (version < 12) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS thread_handoffs (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), role TEXT NOT NULL,
+        from_session_id TEXT, to_session_id TEXT, snapshot_json TEXT NOT NULL,
+        status TEXT NOT NULL, trigger TEXT NOT NULL, created_at TEXT NOT NULL, activated_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS handoff_task_role ON thread_handoffs(task_id,role,created_at);
+      PRAGMA user_version = 12;
+    `);
   }
 
   transaction<T>(fn: () => T): T {

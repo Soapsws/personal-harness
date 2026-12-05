@@ -1,6 +1,7 @@
 import type { ContextInput, ModeAgentBackend, WorkerReport } from './mode1.ts';
 import type { AcceptanceCriterion, ArtifactRef, RoutingDecision } from './router.ts';
 import type { Severity } from './mode3-energy.ts';
+import type { PlaybookHit } from './learning.ts';
 
 export interface ExplorationQuestion { id: string; question: string }
 export interface ExplorationResult { id: string; answer: string; provenance: string[]; uncertainty: string[]; backendSessionId?: string }
@@ -33,7 +34,8 @@ export interface Mode3Backend extends ModeAgentBackend {
     checkpoint: CheckpointPlan; tests: AdversarialTest[]; outcomes: TestOutcome[];
     previousFindings: CheckpointReview['findings']; round: number }): Promise<CheckpointReview>;
   authorTests(input: Mode3Context & { baselinePath: string; artifactPath: string; isolationProfilePath: string; round: number;
-    priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null }): Promise<AdversarialTest[]>;
+    priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null;
+    playbook: PlaybookHit[] }): Promise<AdversarialTest[]>;
 }
 export interface TestRunner {
   run(snapshotPath: string, test: AdversarialTest, outputPath: string): Promise<TestOutcome>;

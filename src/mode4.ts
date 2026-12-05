@@ -5,6 +5,7 @@ import { chooseMode, validateDecision, type Mode, type RoutingDecision } from '.
 import type { ContextInput } from './mode1.ts';
 import { Store } from './store.ts';
 import { ResourceService, type QuotaSample } from './resources.ts';
+import { contextPackage } from './context-broker.ts';
 
 export type Mode4Node = { key: string; request: string; scope: string; kind: 'work' | 'integration' | 'sweep';
   dependencies: string[]; required: boolean; sweepFor?: string };
@@ -12,10 +13,11 @@ export type Mode4Plan = { nodes: Mode4Node[] };
 export type SweepRequest = { reason: string; uncertainty: string; request: string; scope: string };
 export type RepairRequest = { reason: string; request: string; scope: string };
 export type LeafResult = { runId: string; state: 'SATISFIED' | 'FAILED' | 'AWAITING_USER';
-  commit: string | null; sweepRequest?: SweepRequest; repairRequest?: RepairRequest };
+  commit: string | null; sweepRequest?: SweepRequest; repairRequest?: RepairRequest; reused?: boolean };
 export interface Mode4ContextBackend {
   classify(input: ContextInput): Promise<unknown>;
-  decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number }): Promise<unknown>;
+  decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number;
+    retrievedArtifacts?: Array<{ title: string; summary: string; content: string }>; similarExperience?: unknown[] }): Promise<unknown>;
   readQuota?(): Promise<QuotaSample | null>;
   assessSweep?(input: { node: Mode4Node; request: SweepRequest; remainingNodes: number; projectPath: string }): Promise<
     { action: 'sweep'; request: string; scope: string } | { action: 'pause'; reason: string }>;
@@ -24,7 +26,7 @@ export interface Mode4ContextBackend {
 }
 export interface Mode4LeafExecutor {
   execute(input: { projectId: string; request: string; key: string; mode: 1 | 2 | 3;
-    baseCommit: string; decision: RoutingDecision }): Promise<LeafResult>;
+    baseCommit: string; decision: RoutingDecision; minimumMode?: Mode }): Promise<LeafResult>;
 }
 
 function git(path: string, ...args: string[]) {
@@ -205,7 +207,8 @@ export class Mode4Controller {
     this.store.transaction(() => {
       this.store.db.prepare('UPDATE tasks SET parent_id=? WHERE id=? AND parent_id IS NULL').run(parentTaskId, childTaskId);
       const parent = this.store.db.prepare('SELECT parent_id FROM tasks WHERE id=?').get(childTaskId) as any;
-      if (parent.parent_id !== parentTaskId) throw new Error('child task already belongs to another parent');
+      if (parent.parent_id !== parentTaskId && this.store.task(childTaskId).state !== 'SATISFIED')
+        throw new Error('unfinished child task already belongs to another parent');
       for (const key of node.dependencies) {
         const dep = this.nodes(runId).find(n => n.key === key);
         if (!dep?.childRunId) throw new Error('dependency task missing');
@@ -220,19 +223,20 @@ export class Mode4Controller {
     const snapshot = this.baseFor(projectPath, parentRunId, node, parentBase, this.nodes(parentRunId));
     const syntheticId = `${parentTaskId}:${node.key}`;
     const raw = await this.classify({ taskId: syntheticId, request: node.request, projectPath,
-      artifactCatalog: this.store.artifactCatalog(projectId) });
+      ...contextPackage(this.store, projectId, parentTaskId, node.request) });
     const decision = validateDecision(raw, syntheticId, ref => this.store.validArtifact(projectId, ref));
     if (decision.dependencies.length) throw new Error('child route must not redefine graph dependencies');
-    const selected = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }).selectedMode;
-    if ((node.kind === 'sweep' || node.kind === 'integration') && selected < 2)
-      throw new Error('sweep and integration require independent verification');
+    const minimumMode = node.kind === 'sweep' || node.kind === 'integration' ? 2 : undefined;
+    const selected = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin },
+      undefined, minimumMode).selectedMode;
     if (node.kind === 'integration' && selected === 4) throw new Error('integration child must use a leaf verification workflow');
     if (selected === 4 && depth >= this.store.config.mode4MaxDepth) throw new Error('Mode 4 depth budget exhausted');
     this.updateNode(parentRunId, node.key, 'RUNNING', { mode: selected, decision });
     const key = `mode4:${parentRunId}:${node.key}`;
     const result = selected === 4
       ? await this.runGraph(projectId, node.request, key, snapshot, depth + 1, budget, undefined)
-      : await this.leaves.execute({ projectId, request: node.request, key, mode: selected, baseCommit: snapshot, decision });
+      : await this.leaves.execute({ projectId, request: node.request, key, mode: selected, baseCommit: snapshot,
+        decision, minimumMode });
     const child = this.store.run(result.runId);
     if (child.tasks[0].state !== result.state || child.tasks[0].candidateCommit !== result.commit ||
       (child.tasks[0].selectedMode !== null && child.tasks[0].selectedMode !== selected))
@@ -251,8 +255,16 @@ export class Mode4Controller {
       }
       return;
     }
-    // A child may accept only a descendant of its dependency snapshot.
-    git(projectPath, 'merge-base', '--is-ancestor', snapshot, result.commit);
+    // A recovered child can have a different but equivalent merge commit from
+    // reconstructing its snapshot. Its candidate must still contain each pinned
+    // accepted dependency and the original parent baseline in its ancestry.
+    if (result.reused) {
+      git(projectPath, 'merge-base', '--is-ancestor', parentBase, result.commit);
+      for (const key of node.dependencies) {
+        const dependency = this.nodes(parentRunId).find(n => n.key === key)!;
+        git(projectPath, 'merge-base', '--is-ancestor', dependency.commit!, result.commit);
+      }
+    } else git(projectPath, 'merge-base', '--is-ancestor', snapshot, result.commit);
     this.updateNode(parentRunId, node.key, 'SATISFIED', { childRunId: result.runId, commit: result.commit });
     if (node.kind === 'sweep') this.store.db.prepare('UPDATE mode4_nodes SET provisional=0 WHERE parent_run_id=? AND node_key=?')
       .run(parentRunId, node.sweepFor!);
@@ -278,15 +290,17 @@ export class Mode4Controller {
     const { runId, taskId } = created;
     try {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
+      const packageForContext = contextPackage(this.store, projectId, taskId, request);
       const raw = await this.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
-        artifactCatalog: this.store.artifactCatalog(projectId) });
+        ...packageForContext });
       const decision = validateDecision(raw, taskId, ref => this.store.validArtifact(projectId, ref));
       const selection = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }, ownerOverride);
       this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
       if (selection.selectedMode !== 4) throw new Error('Mode 4 entry requires a Mode 4 route');
       this.store.transition(taskId, 'ROUTING', 'READY');
       const rawPlan = await this.backend.decompose({ request, projectPath: this.store.projectPath(projectId),
-        baseCommit, depth, maxNodes: budget.max - budget.used });
+        baseCommit, depth, maxNodes: budget.max - budget.used,
+        retrievedArtifacts: packageForContext.retrievedArtifacts, similarExperience: packageForContext.similarExperience });
       const plan = validateMode4Plan(rawPlan, request, budget.max - budget.used);
       budget.used += plan.nodes.length;
       this.persistGraph(runId, plan, depth, baseCommit);
@@ -346,5 +360,46 @@ export class Mode4Controller {
     const result = await this.runGraph(projectId, request, key, baseCommit, 0,
       { used: 0, max: this.store.config.mode4MaxNodes }, ownerOverride);
     return this.store.run(result.runId);
+  }
+  async retryFrom(oldRunId: string, newKey: string) {
+    const old = this.store.run(oldRunId), root = old.tasks[0];
+    if (!['FAILED','INTERRUPTED'].includes(root.state) || root.selectedMode !== 4)
+      throw new Error('only a failed or interrupted Mode 4 parent can start a recovery attempt');
+    const graph = this.store.db.prepare('SELECT * FROM mode4_graphs WHERE run_id=?').get(oldRunId) as any;
+    if (!graph || graph.revision !== 1) throw new Error('recovery of revised Mode 4 graphs requires manual replanning');
+    const plan = JSON.parse(graph.plan_json) as Mode4Plan;
+    const rows = this.nodes(oldRunId);
+    if (rows.some(n => n.state === 'RUNNING' || (n.state === 'SATISFIED' &&
+      (n.selectedMode === 4 || !n.childRunId || !n.commit))))
+      throw new Error('uncertain child side effect requires reconciliation before recovery');
+    const oldDecision = this.store.routing(root.id).decision;
+    const backend: Mode4ContextBackend = {
+      classify: async input => {
+        if (input.request === old.originalRequest) return { ...oldDecision, taskId: input.taskId };
+        const reused = rows.find(n => n.request === input.request && n.state === 'SATISFIED');
+        return reused ? { ...JSON.parse((this.store.db.prepare(`SELECT decision_json FROM mode4_nodes
+          WHERE parent_run_id=? AND node_key=?`).get(oldRunId, reused.key) as any).decision_json), taskId: input.taskId } :
+          this.backend.classify(input);
+      },
+      decompose: async () => plan,
+      readQuota: this.backend.readQuota?.bind(this.backend),
+      assessSweep: this.backend.assessSweep?.bind(this.backend),
+      assessRepair: this.backend.assessRepair?.bind(this.backend)
+    };
+    const leaves: Mode4LeafExecutor = { execute: async input => {
+      const reused = rows.find(n => n.key === input.key.split(':').at(-1) && n.state === 'SATISFIED');
+      if (reused && reused.childRunId && reused.commit) {
+        git(this.store.projectPath(old.projectId), 'cat-file', '-e', `${reused.commit}^{commit}`);
+        return { runId: reused.childRunId, state: 'SATISFIED', commit: reused.commit, reused: true };
+      }
+      return this.leaves.execute(input);
+    } };
+    const resumed = new Mode4Controller(this.store, backend, leaves);
+    const result = await resumed.runGraph(old.projectId, old.originalRequest, newKey, graph.base_commit, graph.depth,
+      { used: 0, max: this.store.config.mode4MaxNodes }, 4);
+    const run = this.store.run(result.runId);
+    this.store.appendEvent(old.projectId, run.id, run.tasks[0].id, 'mode4.recovery_attempt', 'engine',
+      { previousRunId: oldRunId, reusedChildKeys: rows.filter(n => n.state === 'SATISFIED').map(n => n.key) });
+    return run;
   }
 }

@@ -1,6 +1,6 @@
 # Milestone 7 working checkpoint: memory and resource services
 
-Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 11 migrates earlier state in place.
+Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 12 migrates earlier state in place.
 
 ## Implemented and tested
 
@@ -10,15 +10,18 @@ Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milest
 - Minimal experience index from terminal task records and bounded, flag-controlled retrieval. A separate playbook accepts evidence-linked Mode 3 candidate or confirmed-defect strategies, returns only generalized role-visible fields, and uses independent contribution/retrieval flags. Both services enforce project and evaluation namespace isolation and time cutoffs. These are initial textual mechanisms, not calibrated learning.
 - Stateless, bounded janitor batch API for derived artifact versions, experience summaries linked to immutable task records, and playbook archival/refresh. It retains old versions, rejects stale expected versions and records each action. No periodic janitor has been enabled.
 - Quota samples with all observed windows, reset-aware deltas, stale/missing status, configured reserve and wall-clock admission. Mode 4 checks admission before each batch; the live App Server adapter samples available account rate-limit windows. Missing telemetry remains unknown and uses the configured concurrency cap. Human questions now store resume phase, choices and recommendation; answers are durable and idempotent. Only a paused READY task has a generic state transition back to READY.
+- A context broker now supplies bounded pinned artifact excerpts and, when enabled, similar task outcomes to Mode 1–4 routing and Mode 4 planning. The Mode 3 blind tester receives only generalized playbook fields when retrieval is enabled. Source content is labeled untrusted in prompts.
+- An initial Mode 4 recovery operation creates a new attempt from the old pinned base and reuses only accepted leaf commits after ancestry checks. The original failed run remains immutable. This was exercised on the timed-out live generated graph; the new attempt completed real Mode 2 integration at commit `3f5735bfd7f3b8cdc43d1da6d03e3ca9e7f02fe4`. The required Mode 2 floor for integration/sweeps is recorded as `composition_policy`, never as an owner override.
+- Thread handoff records contain role-specific snapshots and old/new session lineage. Threshold checks use the latest turn input sample and require a minimum number of checkpoints. Mode 2 worker repair rounds and Mode 3 worker checkpoint boundaries can recycle a worker thread at safe boundaries; a mock Mode 2 repair preserves findings across replacement. Adversary snapshot construction excludes candidate/workspace and implementation details, but actual blind-thread replacement is not yet wired.
 
-`pnpm test`: 56/56 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing, independent ranking flags, playbook/evaluation partition isolation, stateless maintenance and stale publication, quota reset/staleness/reserve, and durable human answers.
+`pnpm test`: 59/59 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing, independent ranking flags, playbook/evaluation partition isolation, stateless maintenance and stale publication, quota reset/staleness/reserve, durable human answers, Mode 4 reuse after context timeout, and a Mode 2 worker handoff through repair.
 
 ## Still required for Milestone 7
 
-- Workflow-specific resume for interrupted Mode 1–4 tasks and human answers from RUNNING/VERIFYING phases; safe reconciliation of uncertain external turns and worktrees.
-- Automatic role-aware context-thread recycling with real App Server handoff generation, hysteresis and preservation of adversarial blindness.
+- Workflow-specific resume for interrupted Mode 1–3 tasks and human answers from RUNNING/VERIFYING phases; safe reconciliation of uncertain external turns and worktrees. Mode 4 recovery handles only initial unrevised graphs with accepted leaf commits, not arbitrary in-flight or revised graphs.
+- Live App Server validation of worker recycling, actual blind/reviewer/context role handoff, better hysteresis and context occupancy telemetry where supported. The current handoff is reconstructed from durable state rather than summarized by the outgoing model.
 - Context/resource advice at checkpoints, hard turn admission across all modes, account-level shared envelope, and workload-based initial scaling. Quota sampling currently gates Mode 4 only.
-- Integration of artifact/context request, experience and playbook retrieval into role prompts and completion reports. The services exist but are not yet used automatically by all controllers. Calibrated feature weights and comparative ablations remain Milestone 10 work.
+- Integration of context-request fulfillment and usefulness feedback into ordinary role completion reports. Artifact/experience retrieval is now supplied to context roles, and playbook retrieval to the blind tester when enabled; calibrated feature weights and comparative ablations remain Milestone 10 work.
 - Conservative selective invalidation evidence in Mode 2/3 and recursive integration. Current Mode 3 rechecks all earlier checkpoints, which is safe but costly.
 - Janitor scheduling/refresh agent invocation, recovery after interrupted maintenance, and bounded repeat/duplicate request safeguards across thread generations.
 
