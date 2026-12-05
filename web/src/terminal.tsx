@@ -176,8 +176,8 @@ function ProjectPanel() {
   const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
     method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
-  return <div className="panel pad"><h2>Projects</h2><div className="inline"><input aria-label="Repository path" placeholder="/path/to/git/repo" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
-    <div className="section-label">REGISTERED</div>{projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
+  return <div className="panel pad"><div className="inline"><input aria-label="Repository path" placeholder="Repository path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
+    {projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
       onClick={() => set({ projectId: project.id, runId: null, conversationId:null })}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
     <div className="section-label">CONVERSATIONS <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
     {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
@@ -229,7 +229,7 @@ function ConversationPanel() {
   return <div className="conversation"><div className="transcript">
     {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
       <div className="section-label">{message.role.toUpperCase()} · {time(message.createdAt)}{message.runId?` · RUN ${short(message.runId)}`:''}</div>
-      {message.content}{message.runState && <p>{message.runState}</p>}
+      {message.content}
       {message.role==='user' && !message.id.startsWith('task_') && message.runState==='RUNNING' && message.runId &&
         <button onClick={()=>void interruptDiscussion(message.runId!)}>Interrupt discussion</button>}
       {message.role==='user' && message.runState==='AWAITING_USER' && <div className="chat-pause">
@@ -240,16 +240,14 @@ function ConversationPanel() {
       </div>)}
     {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
       <div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>}
-      <div className="message system"><div className="section-label">RUN {short(run.id)}</div><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b>
-      {run.tasks.map(task => <p key={task.id}>{task.phase} · {task.state}{task.reasonCode ? ` · ${task.reasonCode}` : ''}</p>)}
-      {run.tasks.some(task=>task.candidateCommit) && <p>Candidate: <code>{run.tasks.find(task=>task.candidateCommit)?.candidateCommit}</code></p>}</div></>
-      : !conversation?.messages.length && <div className="empty">Ask a question, or start a task in the selected repository.</div>}
-    </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Follow-up linked to scope change {short(sourceAmendmentId)}. The source run must be terminal.</small>
+      </>
+      : !conversation?.messages.length && <div className="empty">{projectId?'Enter a request.':'Select a project.'}</div>}
+    </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Scope change {short(sourceAmendmentId)} · source run must finish first</small>
       <button className="subtle" onClick={()=>set({draftSourceAmendmentId:null})}>Remove link</button></div>}
-    <textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
+    <textarea aria-label="Task request" placeholder="Request" value={prompt}
       onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
       aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
-      <option value="mock">Mock demonstration</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
+      <option value="mock">Mock</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
       <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit()}>{busy?'Starting…':'Run task'}</button></div></div></div>;
@@ -350,7 +348,7 @@ function InspectorPanel() {
   const openFindings=inspection?.findings.filter(item=>item.status==='open').length??0;
   const pending=inspection?.humanRequests.filter(item=>item.status==='pending').length??0;
   const latest=selected.at(-1);
-  return <div className="panel pad"><h2>Run inspector</h2>{run ? <>
+  return <div className="panel pad">{run ? <>
     <div className="inspector-run"><code title={run.id}>{short(run.id)}</code><span title={run.originalRequest}>{run.originalRequest}</span></div>
     <div className="overview-grid">
       <div><small>STATE</small><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b></div>
@@ -371,47 +369,46 @@ function InspectorPanel() {
         ` · Ended ${new Date(invocation.completedAt).toLocaleString()}`:' · still recorded as active'}</small>
       <div className="section-label">TASK CHECKPOINTS</div>{checkpoints.length?checkpoints.map(item=><div className="detail" key={item.id}>
         <span>{item.phase}</span><small>{time(item.createdAt)}{item.candidateCommit?` · ${short(item.candidateCommit)}`:''}</small></div>):
-        <small>No recorded checkpoints for this task.</small>}
+        <small>No checkpoints.</small>}
       <div className="section-label">THREAD HANDOFFS</div>{handoffs.length?handoffs.map(item=><div className="detail stack" key={item.id}>
         <div><b>{item.status}</b><small>{time(item.createdAt)}</small></div>
         <small>{short(item.fromSessionId)} → {short(item.toSessionId)} · {item.trigger}</small></div>):
-        <small>No recorded handoff for this role.</small>}
+        <small>No handoffs.</small>}
       <div className="section-label">RECENT TASK EVENTS</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
         <code>#{event.sequence}</code><span>{event.type}</span><small>{time(event.at)}</small></div>):
-        <small>No task events in the recent cache.</small>}
-      <small>Public role transcript unavailable; showing recorded status and evidence.</small></div>}
+        <small>No recent events.</small>}</div>}
     <div className="section-label">TASKS</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
       <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
       {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}
     {!!inspection?.invocations.length && <><div className="section-label">RECENT AGENTS</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
       <span className="tone-blue">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
     {primary?.candidateCommit && <div className="metric"><span>CANDIDATE</span><code>{short(primary.candidateCommit)}</code></div>}</>:
-    <div className="empty">Select a run to inspect its tasks and evidence.</div>}</div>;
+    <div className="empty">No run selected.</div>}</div>;
 }
 
 function AgentPanel() {
   const inspection = useView(v=>v.inspection),selectedInvocationId=useView(v=>v.selectedInvocationId),set=useView(v=>v.set);
-  return <div className="panel pad"><h2>Agents</h2>{inspection?.invocations.length ? inspection.invocations.map(item=><button
+  return <div className="panel pad">{inspection?.invocations.length ? inspection.invocations.map(item=><button
     className={`detail stack agent-row ${selectedInvocationId===item.id?'active':''}`} key={item.id}
     onClick={()=>set({selectedInvocationId:item.id})}>
     <div><strong>{item.role}</strong> <b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>
     <small>Task {short(item.taskId)} · Session {short(item.sessionId)} · {time(item.startedAt)}</small></button>) :
-    <div className="empty">No recorded agent invocations for this run.</div>}</div>;
+    <div className="empty">No agents recorded.</div>}</div>;
 }
 
 function ResourcePanel() {
   const inspection=useView(v=>v.inspection);
   const quota=inspection?.resources.map(row=>({at:row.at,sample:JSON.parse(row.sampleJson)})).find(row=>row.sample.kind==='account_quota');
   const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
-  return <div className="panel pad"><h2>Resources & adversarial monitor</h2>
-    <div className="metric"><span>ACCOUNT QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
+  return <div className="panel pad">
+    <div className="metric"><span>QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
     <Suspense fallback={<p className="muted">Loading chart…</p>}><QuotaPlot samples={inspection?.resources ?? []}/></Suspense>
     {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
       <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
-    <div className="metric"><span>ENERGY DELTAS</span><b>{energy ?? 'unknown'}</b></div>
-    <div className="section-label">RECENT ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
+    <div className="metric"><span>ENERGY Δ</span><b>{energy ?? 'unknown'}</b></div>
+    <div className="section-label">ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
       <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
-    {!inspection && <div className="empty">Select a run to inspect measured resources.</div>}</div>;
+    {!inspection && <div className="empty">No run selected.</div>}</div>;
 }
 
 function MemoryPanel() {
@@ -443,7 +440,7 @@ function MemoryPanel() {
     `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`);
     if(useView.getState().projectId===projectId&&artifactRef.current===artifactId&&versionRef.current===version)setContent(result);
   }catch(error){set({error:String(error)});}};
-  return <div className="panel pad"><h2>Artifact memory</h2><input className="wide" aria-label="Search memory" placeholder="Search title, summary or strategy"
+  return <div className="panel pad"><input className="wide" aria-label="Search memory" placeholder="Search memory"
     value={query} onChange={e=>setQuery(e.target.value)}/><div className="tabs">
     {(['artifacts','experience','playbook','maintenance'] as const).map(kind=><button key={kind} className={tab===kind?'selected':''}
       onClick={()=>{setTab(kind);artifactRef.current=null;versionRef.current=null;setVersions(null);setArtifactId(null);setContent(null);}}>{kind}</button>)}</div>
@@ -472,13 +469,13 @@ function MemoryPanel() {
 
 function TestingPanel() {
   const inspection=useView(v=>v.inspection);
-  return <div className="panel pad"><h2>Tests & findings</h2><div className="metric"><span>RECORDED TEST EVIDENCE</span><b>{inspection?.tests.length ?? '—'}</b></div>
+  return <div className="panel pad"><div className="metric"><span>TESTS</span><b>{inspection?.tests.length ?? '—'}</b></div>
     <div className="metric"><span>OPEN FINDINGS</span><b>{inspection?.findings.filter(item=>item.status==='open').length ?? '—'}</b></div>
     <div className="section-label">TEST RESULTS</div>{inspection?.tests.map(item=><div className="detail" key={item.id}>
       <code>{short(item.taskId)}</code><span>{item.outcome}</span><small title={item.evidenceJson}>Evidence</small></div>)}
     <div className="section-label">FINDINGS</div>{inspection?.findings.map(item=><div className="detail" key={item.id}>
       <code>{short(item.id)}</code><span>{item.status}</span><small title={item.evidenceJson}>Evidence</small></div>)}
-    {!inspection && <div className="empty">Select a run to inspect test evidence.</div>}</div>;
+    {!inspection && <div className="empty">No run selected.</div>}</div>;
 }
 
 function ControlsPanel() {
@@ -529,45 +526,45 @@ function ControlsPanel() {
     try { await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
       expectedHead:applyPreview.head,expectedCandidate:applyPreview.candidate,confirmation:'APPLY'})});
       await loadApplyPreview(runId); } catch(error){set({error:String(error)});} };
-  return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Only safe paused checkpoints can resume automatically.</p>
+  return <div className="panel pad">
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
     {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
     {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
     <div className="section-label">SCOPE CHANGES</div>
-    <p className="muted">A recorded change does not alter the current run. Interrupt it if needed, then review a new task in Conversation.</p>
+    <p className="muted">Changes apply to a new task. Interrupt the current run if needed.</p>
     {run && <><textarea className="wide" aria-label="Proposed scope change" placeholder="Describe the requested change"
       value={amendment} onChange={event=>setAmendment(event.target.value)} maxLength={4000}/>
       <button disabled={!amendment.trim()} onClick={()=>void recordAmendment()}>Record proposed change</button></>}
     {amendments.map(item=><div className="detail stack" key={item.id}><small>{time(item.createdAt)} · Proposed for run {short(item.runId)}</small>
       <p>{item.content}</p>{item.followUpRunIds && <small>Follow-up runs: {item.followUpRunIds.split(',').map(short).join(', ')}</small>}
       <button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
-    {drafted && <p className="muted">Draft copied to Conversation. Review it and select an execution mode before starting the new task.</p>}
+    {drafted && <p className="muted">Draft ready in Conversation.</p>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
       <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??
-      (applyPreview?.status==='applied'?'Candidate already applied.':'No accepted candidate selected.')}</p>}
+      (applyPreview?.status==='applied'?'Candidate applied.':'No accepted candidate.')}</p>}
     {inspection?.humanRequests.length ? inspection.humanRequests.map(item=><div className="detail stack" key={item.id}>
       <div><b className={`state ${item.status}`}>{item.status}</b> <code>{short(item.taskId)}</code></div><p>{item.question}</p>
       {item.status==='pending' ? <div className="inline"><input aria-label={`Answer ${short(item.id)}`} value={answers[item.id]??''}
         onChange={e=>setAnswers({...answers,[item.id]:e.target.value})}/><button disabled={!answers[item.id]?.trim()} onClick={()=>void answer(item.id)}>Answer</button></div>
-      : <small>Answer: {item.answer}</small>}</div>) : <div className="empty">No pending questions for this run.</div>}</div>;
+      : <small>Answer: {item.answer}</small>}</div>) : <div className="empty">No pending questions.</div>}</div>;
 }
 
 function CodePanel() {
   const diff=useView(v=>v.diff), run=useView(v=>v.run);
-  return <div className="panel pad"><h2>Codebase & candidate diff</h2>{diff ? <><div className="metric"><span>COMMIT</span><code>{diff.commit}</code></div>
+  return <div className="panel pad">{diff ? <><div className="metric"><span>COMMIT</span><code>{diff.commit}</code></div>
     {diff.truncated && <p className="muted">Diff truncated at 200,000 characters.</p>}
     <pre className="diff">{diff.diff || 'Candidate commit has no textual diff.'}</pre></>:
-    <div className="empty">{run?'No candidate diff is available for this run.':'Select a run to inspect candidate changes.'}</div>}</div>;
+    <div className="empty">{run?'No candidate diff.':'No run selected.'}</div>}</div>;
 }
 
 const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph: GraphPanel,
   events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
   memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel };
-const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
-  events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
-  memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
+const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', graph:'Graph',
+  events:'Events', inspector:'Inspector', agents:'Agents', resources:'Resources',
+  memory:'Memory', testing:'Tests', controls:'Controls', code:'Diff' };
 const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v6':
   wide?'personal-harness-layout-wide-v6':'personal-harness-layout-v6';
 export function App() {
@@ -578,13 +575,14 @@ export function App() {
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
   const compactRef=useRef(compact),wideRef=useRef(window.matchMedia('(min-width:1500px)').matches),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
-  const run=useView(v=>v.run),eventCount=useView(v=>v.events.length);
   const error=useView(v=>v.error), set=useView(v=>v.set);
   const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
     rebuilding.current=true;
     try{
       if(!reset){const saved=JSON.parse(localStorage.getItem(layoutKey(nextCompact,wideRef.current))??'null');
-        if(saved?.version===1){dock.fromJSON(saved.layout);setVisible(dock.panels.map(panel=>panel.id));return;}}
+        if(saved?.version===1){dock.fromJSON(saved.layout);
+          for(const panel of dock.panels){const label=labels[panel.id as keyof typeof panels];if(label)panel.api.setTitle(label);}
+          setVisible(dock.panels.map(panel=>panel.id));return;}}
       dock.clear();
       if(nextCompact){
         dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation});
@@ -642,16 +640,15 @@ export function App() {
     else if(api.activePanel)api.maximizeGroup(api.activePanel);};
   const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
   const reset = () => { localStorage.removeItem(layoutKey(compact,wideRef.current));if(api)restore(api,compact,true); };
-  return <div className="app"><header className="topbar"><div className="brand"><img className="mark" src={logo} alt=""/><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
-    <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
-    <button className="subtle" disabled={!activePanelId} onClick={maximize}>{maximized?'Restore panel':'Maximize panel'}</button>
-    <button className="subtle" onClick={switchLayout}>{compact?'Workstation':'Compact'}</button>
-    <button className="subtle" onClick={reset}>Reset layout</button></header>
+  return <div className="app"><header className="topbar"><div className="brand"><img className="mark" src={logo} alt="Personal Harness"/></div>
+    <div className="topmeta"><span title={project?.repoPath}>{project?.repoPath.split('/').at(-1) ?? 'No project'}</span>
+      <b className={connected?'live':'offline'} title="Event stream connection">{connected?'● Connected':'○ Offline'}</b></div>
+    <button className="subtle" aria-label={maximized?'Restore panel':'Maximize panel'} disabled={!activePanelId} onClick={maximize}>{maximized?'Restore':'Maximize'}</button>
+    <button className="subtle" aria-label={compact?'Show grid layout':'Show compact layout'} onClick={switchLayout}>{compact?'Grid':'Compact'}</button>
+    <button className="subtle" aria-label="Reset panel layout" onClick={reset}>Reset</button></header>
     {new URLSearchParams(location.search).get('bench')==='1' && <Suspense fallback={null}><UiDiagnostics/></Suspense>}
-    <nav className="toolbar"><span className="section-label">PANELS</span>{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
+    <nav className="toolbar" aria-label="Panels">{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
       className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
-    <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main>
-    <footer><span>{run?`RUN ${short(run.id)} · ${run.state}`:'No run selected'}</span>
-      <span>{eventCount} events in cache</span></footer></div>;
+    <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main></div>;
 }

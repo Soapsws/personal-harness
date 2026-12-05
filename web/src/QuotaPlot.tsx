@@ -25,5 +25,5 @@ export default function QuotaPlot({samples}:{samples:Array<{at:string;sampleJson
     return ()=>{resize.disconnect();chart.destroy();};
   },[series]);
   return series.points.length>=2?<div className="quota-plot" ref={host} aria-label={`Reported ${series.id} quota use over time`}/>:
-    <p className="muted">Quota trend unavailable; at least two reported samples are needed.</p>;
+    <p className="muted">No quota trend (need 2 samples).</p>;
 }

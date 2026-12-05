@@ -33,8 +33,6 @@ code, time { font-size: 11px; }
 
 .topbar { height: 39px; min-height: 39px; gap: 11px; padding: 0 11px; background: #000; border-bottom: 1px solid #4e3817; }
 .brand { gap: 7px; letter-spacing: .025em; }
-.brand strong { color: #ffae2b; font-size: 12px; font-weight: 650; }
-.brand small { color: var(--dim); font-size: 10px; letter-spacing: .07em; }
 .mark { width: 24px; height: 24px; object-fit: contain; }
 .topmeta { gap: 10px; color: var(--muted); font-size: 11px; }
 .topmeta span { font-size: 11px; }
@@ -43,7 +41,6 @@ code, time { font-size: 11px; }
 .topbar .subtle { padding: 3px 4px; color: var(--muted); border: 0; }
 .topbar .subtle:hover { color: var(--accent); }
 .toolbar { height: 31px; min-height: 31px; gap: 10px; padding: 0 11px; background: #000; border-bottom: 1px solid var(--line); }
-.toolbar .section-label { margin: 0 4px 0 0; color: var(--dim); }
 .toolbar button {
   height: 30px; padding: 0 1px; color: var(--dim); font-size: 10px; font-weight: 600;
   letter-spacing: .03em; text-transform: uppercase; border: 0; border-bottom: 1px solid transparent;
@@ -55,7 +52,6 @@ code, time { font-size: 11px; }
   font: 600 10px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   letter-spacing: .075em;
 }
-footer { height: 19px; padding: 0 10px; color: var(--dim); background: #000; border-top: 1px solid var(--line); }
 .error { padding: 5px 10px; color: #ffaaaa; background: #150505; border-bottom: 1px solid #874040; }
 
 .dockview-theme-dark {
@@ -170,7 +166,6 @@ footer { height: 19px; padding: 0 10px; color: var(--dim); background: #000; bor
 
 @media (max-width: 800px) {
   .topbar { gap: 5px; }
-  .brand strong { font-size: 11px; }
   .topbar .subtle { font-size: 10px; }
   .toolbar { overflow-x: auto; }
   .event-row { grid-template-columns: 42px 62px minmax(120px, 1fr); }
