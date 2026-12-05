@@ -211,7 +211,8 @@ function GraphPanel() {
   const dependencies=node ? JSON.parse(node.dependenciesJson) as string[] : [];
   return <div className="panel graph-panel"><div className="graph"><Suspense fallback={<div className="empty">Loading graph…</div>}>
     <GraphCanvas tasks={(run?.tasks ?? []).map(item=>({...item,parentId:item.parentId??null}))}
-      graph={inspection?.graph ?? []} selectedKey={selectedKey} onSelect={setSelectedKey}/>
+      graph={inspection?.graph ?? []} runId={run?.id??null} runState={run?.state??null}
+      selectedKey={selectedKey} onSelect={setSelectedKey}/>
   </Suspense></div>{inspection?.parentGraphNode && <button className="graph-parent"
     onClick={()=>set({runId:inspection.parentGraphNode!.parentRunId})}>← Parent {inspection.parentGraphNode.nodeKey}</button>}
   {(node||task) && <div className="graph-detail"><button className="subtle close" aria-label="Clear graph selection"
