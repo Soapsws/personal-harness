@@ -14,6 +14,7 @@ import { WorkspaceManager } from './workspace.ts';
 import { contextPackage } from './context-broker.ts';
 import { PlaybookService } from './learning.ts';
 import { HandoffService } from './handoff.ts';
+import { ResourceAdmissionError, ResourceService } from './resources.ts';
 
 const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
 const now = () => new Date().toISOString();
@@ -46,6 +47,8 @@ export class Mode3Controller {
     for (const tokens of sample.tokenSamples) this.store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
   }
   private async invoke<T>(taskId: string, role: string, action: () => Promise<T>, projectId: string, runId: string): Promise<{ result: T; invocationId: string }> {
+    await new ResourceService(this.store).admitTurn(runId, taskId, role,
+      this.backend.readQuota?.bind(this.backend));
     const id = this.store.recordInvocation(taskId, role, 'mode3', 'running');
     let finished = false;
     try {
@@ -178,7 +181,8 @@ export class Mode3Controller {
       if (ledger.verifyResolution({ id, candidateCommit: commit, testId: priorFinding.testId, reviewerInvocationId: invocationId }) < 0) progress = true;
     }
     for (const outcome of outcomes) if (outcome.outcome === 'pass') {
-      if (ledger.creditNovelPass({ testId: outcome.testId, candidateCommit: commit }) < 0) progress = true;
+      if (ledger.creditNovelPass({ testId: outcome.testId, candidateCommit: commit,
+        reviewerInvocationId: invocationId }) < 0) progress = true;
     }
     const open = this.store.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
     const effectiveApproved = review.approved && !open.n && review.findings.length === 0 &&
@@ -368,7 +372,8 @@ export class Mode3Controller {
         adversaryGuidance, workerGuidance, author, artifactPath, workspacePath: workspace.path,
         context, lastReviewFindings, exploration, onStagnation });
     } catch (error) {
-      if (error instanceof Mode3BudgetError) return this.pause(taskId, runId, 'budget_exhausted', error.message);
+      if (error instanceof Mode3BudgetError || error instanceof ResourceAdmissionError)
+        return this.pause(taskId, runId, 'budget_exhausted', error.message);
       const state = this.store.task(taskId).state;
       if (['CREATED','ROUTING','READY','RUNNING','VERIFYING'].includes(state))
         this.store.transition(taskId, state, 'FAILED', 'invalid_result');
@@ -452,7 +457,8 @@ export class Mode3Controller {
         workspacePath: task.workspacePath, context, lastReviewFindings: this.openReviewFindings(taskId),
         exploration, onStagnation });
     } catch (error) {
-      if (error instanceof Mode3BudgetError) return this.pause(taskId, runId, 'budget_exhausted', error.message);
+      if (error instanceof Mode3BudgetError || error instanceof ResourceAdmissionError)
+        return this.pause(taskId, runId, 'budget_exhausted', error.message);
       const state = this.store.task(taskId).state;
       if (state === 'RUNNING' || state === 'VERIFYING') this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });

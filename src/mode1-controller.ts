@@ -4,6 +4,7 @@ import { candidateFingerprint, validateWorkerReport, type ModeAgentBackend } fro
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
 import { contextPackage } from './context-broker.ts';
+import { ResourceAdmissionError, ResourceService } from './resources.ts';
 
 function git(path: string, ...args: string[]) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -41,6 +42,7 @@ export class Mode1Controller {
     let invocationId: string | null = null;
     try {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
+      await new ResourceService(this.store).admitTurn(runId, taskId, 'context', this.backend.readQuota?.bind(this.backend));
       invocationId = this.store.recordInvocation(taskId, 'context', 'mode', 'running');
       const raw = await this.backend.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
         ...contextPackage(this.store, projectId, taskId, request) });
@@ -62,6 +64,7 @@ export class Mode1Controller {
       this.store.setWorkspace(taskId, workspace.path);
       this.store.checkpoint(taskId, 'workspace_ready', { baseCommit: workspace.baseCommit, branch: workspace.branch });
       this.store.transition(taskId, 'READY', 'RUNNING', 'started');
+      await new ResourceService(this.store).admitTurn(runId, taskId, 'worker', this.backend.readQuota?.bind(this.backend));
       invocationId = this.store.recordInvocation(taskId, 'worker', 'mode', 'running');
       const rawReport = await this.backend.implementMode1({ taskId, request, workspacePath: workspace.path,
         acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs });
@@ -94,6 +97,11 @@ export class Mode1Controller {
     } catch (error) {
       if (invocationId) this.store.finishInvocation(invocationId, 'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof ResourceAdmissionError) {
+        this.store.requestUser(taskId, `Mode 1 resource admission paused: ${error.message}`);
+        this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        return this.store.run(runId);
+      }
       if (state === 'CREATED' || state === 'ROUTING' || state === 'READY' || state === 'RUNNING' || state === 'VERIFYING')
         this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });

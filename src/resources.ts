@@ -3,6 +3,7 @@ import { Store } from './store.ts';
 export type QuotaWindow = { id: string; usedPercent: number; resetsAt: string | null; durationMins: number | null };
 export type QuotaSample = { observedAt: string; windows: QuotaWindow[]; source: string };
 export type Admission = { allow: boolean; reason: string; maxConcurrency: number; telemetry: 'fresh' | 'stale' | 'missing' };
+export class ResourceAdmissionError extends Error {}
 
 export class ResourceService {
   readonly store: Store;
@@ -18,8 +19,9 @@ export class ResourceService {
     this.store.recordResourceSample(runId, { kind: 'account_quota', ...sample });
   }
   latest(runId: string): QuotaSample | null {
-    const rows = this.store.db.prepare('SELECT sample_json FROM resource_samples WHERE run_id=? ORDER BY rowid DESC LIMIT 100')
-      .all(runId) as Array<{ sample_json: string }>;
+    this.store.run(runId);
+    const rows = this.store.db.prepare('SELECT sample_json FROM resource_samples ORDER BY rowid DESC LIMIT 100')
+      .all() as Array<{ sample_json: string }>;
     for (const row of rows) {
       const sample = JSON.parse(row.sample_json);
       if (sample.kind === 'account_quota') return sample as QuotaSample;
@@ -48,5 +50,22 @@ export class ResourceService {
       return { allow: false, reason: 'quota reserve reached', maxConcurrency: 0, telemetry: 'fresh' };
     return { allow: true, reason: 'within quota and wall-clock budget',
       maxConcurrency: this.store.config.maxConcurrentTurns, telemetry: 'fresh' };
+  }
+  async admitTurn(runId: string, taskId: string, role: string,
+    readQuota?: () => Promise<QuotaSample | null>) {
+    const run = this.store.run(runId);
+    if (readQuota) {
+      try {
+        const sample = await readQuota();
+        if (sample) this.recordQuota(runId, sample);
+      } catch (error) {
+        this.store.appendEvent(run.projectId, runId, taskId, 'resource.sample_failed', 'engine',
+          { role, error: String(error) });
+      }
+    }
+    const admission = this.admit(runId);
+    this.store.appendEvent(run.projectId, runId, taskId, 'resource.admission', 'engine', { role, ...admission });
+    if (!admission.allow) throw new ResourceAdmissionError(admission.reason);
+    return admission;
   }
 }

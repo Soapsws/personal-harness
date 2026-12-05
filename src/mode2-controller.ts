@@ -7,6 +7,8 @@ import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './r
 import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
 import { contextPackage } from './context-broker.ts';
+import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import type { TaskState } from './core.ts';
 import { HandoffService } from './handoff.ts';
 
 function git(path: string, ...args: string[]) {
@@ -66,6 +68,7 @@ export class Mode2Controller {
     let invocationId: string | null = null;
     try {
       this.store.transition(taskId, 'CREATED', 'ROUTING');
+      await this.admitTurn(runId, taskId, 'context');
       invocationId = this.store.recordInvocation(taskId, 'context', 'mode2', 'running');
       const rawDecision = await this.backend.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
         ...contextPackage(this.store, projectId, taskId, request) });
@@ -90,6 +93,7 @@ export class Mode2Controller {
       let round = 1, previousSignature: string | null = null, guidance: string | null = null;
       while (true) {
         const openBefore = this.store.openFindings(taskId);
+        await this.admitTurn(runId, taskId, 'worker');
         invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
         const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: workspace.path,
           acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
@@ -107,6 +111,7 @@ export class Mode2Controller {
         this.store.recordMode2WorkerEvidence(taskId, commit, { worker, fingerprint });
         this.store.transition(taskId, 'RUNNING', 'VERIFYING');
         const snapshot = this.snapshot(workspace.path, runId, round, commit);
+        await this.admitTurn(runId, taskId, 'reviewer');
         invocationId = this.store.recordInvocation(taskId, 'reviewer', 'mode2', 'running');
         const rawReview = await this.backend.reviewMode2({ taskId, request, candidateCommit: commit,
           snapshotPath: snapshot, acceptanceCriteria: decision.acceptanceCriteria,
@@ -155,6 +160,7 @@ export class Mode2Controller {
     } catch (error) {
       if (invocationId) this.store.finishInvocation(invocationId, 'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof ResourceAdmissionError) return this.resourcePause(taskId, runId, state, error);
       if (state === 'CREATED' || state === 'ROUTING' || state === 'READY' || state === 'RUNNING' || state === 'VERIFYING')
         this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });
@@ -190,6 +196,7 @@ export class Mode2Controller {
     try {
       while (true) {
         const openBefore = this.store.openFindings(taskId);
+        await this.admitTurn(runId, taskId, 'worker');
         invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
         const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: task.workspacePath,
           acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
@@ -207,6 +214,7 @@ export class Mode2Controller {
         this.store.recordMode2WorkerEvidence(taskId, commit, { worker, fingerprint });
         this.store.transition(taskId, 'RUNNING', 'VERIFYING');
         const snapshot = this.snapshot(task.workspacePath, runId, round, commit);
+        await this.admitTurn(runId, taskId, 'reviewer');
         invocationId = this.store.recordInvocation(taskId, 'reviewer', 'mode2', 'running');
         const rawReview = await this.backend.reviewMode2({ taskId, request, candidateCommit: commit,
           snapshotPath: snapshot, acceptanceCriteria: decision.acceptanceCriteria,
@@ -246,9 +254,19 @@ export class Mode2Controller {
     } catch (error) {
       if (invocationId) this.store.finishInvocation(invocationId, 'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof ResourceAdmissionError) return this.resourcePause(taskId, runId, state, error);
       if (state === 'RUNNING' || state === 'VERIFYING') this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'mode2.resume_error', 'engine', { message: String(error) });
       throw error;
     }
+  }
+  private admitTurn(runId: string, taskId: string, role: string) {
+    return new ResourceService(this.store).admitTurn(runId, taskId, role, this.backend.readQuota?.bind(this.backend));
+  }
+  private resourcePause(taskId: string, runId: string, state: TaskState,
+    error: ResourceAdmissionError) {
+    this.store.requestUser(taskId, `Mode 2 resource admission paused: ${error.message}`);
+    this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+    return this.store.run(runId);
   }
 }

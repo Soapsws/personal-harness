@@ -68,6 +68,21 @@ test('Mode 1 edits a worktree, records worker evidence, freezes mode, and invoke
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 1 pauses before an agent turn when shared quota reserve is reached', async () => {
+  const f = fixture(); const store = new Store(loadConfig({ dataDir: f.dataDir }));
+  try {
+    class QuotaBackend extends MockModeBackend {
+      async readQuota() { return { observedAt: new Date().toISOString(), source: 'fixture',
+        windows: [{ id: 'primary', usedPercent: 99, resetsAt: null, durationMins: null }] }; }
+    }
+    const backend = new QuotaBackend(defaultMode1Decision);
+    const run = await new Mode1Controller(store, backend).run(store.registerProject(f.repo), 'Change value', 'quota-stop');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'budget_exhausted');
+    assert.deepEqual(backend.roles, []);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 1 cannot accept a merely completed but incomplete worker report', async () => {
   const f = fixture(); const store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {

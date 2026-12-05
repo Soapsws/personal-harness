@@ -96,8 +96,24 @@ test('Mode 3 pauses when blind search has no new evidence, without claiming succ
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 3 pauses before context when quota reserve is reached', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    class QuotaBackend extends MockBackend {
+      async readQuota() { return { observedAt: new Date().toISOString(), source: 'fixture',
+        windows: [{ id: 'primary', usedPercent: 100, resetsAt: null, durationMins: null }] }; }
+    }
+    const backend = new QuotaBackend();
+    const run = await new Mode3Controller(store, backend, runner, () => {})
+      .run(store.registerProject(f.repo), 'Set value', 'quota-stop');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'budget_exhausted');
+    assert.deepEqual(backend.roles, []);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 3 resumes answered blind search on the same task with preserved energy and a fresh isolation canary', async () => {
-  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5, maxNovelPassesPerRound: 5 } });
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 } });
   let store = new Store(f.config), canaryChecks = 0;
   try {
     const project = store.registerProject(f.repo);

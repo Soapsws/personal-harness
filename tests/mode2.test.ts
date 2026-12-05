@@ -47,6 +47,21 @@ test('independent reviewer rejects first candidate and approves a repaired snaps
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 2 pauses before context when quota reserve is reached', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    class QuotaBackend extends MockMode2Backend {
+      async readQuota() { return { observedAt: new Date().toISOString(), source: 'fixture',
+        windows: [{ id: 'primary', usedPercent: 100, resetsAt: null, durationMins: null }] }; }
+    }
+    const backend = new QuotaBackend([], []);
+    const run = await new Mode2Controller(store, backend).run(store.registerProject(f.repo), 'Set value', 'quota-stop');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'budget_exhausted');
+    assert.deepEqual(backend.roles, []);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('worker thread recycles at a safe rejected-review checkpoint without resetting findings', async () => {
   const f = fixture({ threadRecycleInputTokens: 1000, threadRecycleMinCheckpoints: 2 });
   const store = new Store(f.config);

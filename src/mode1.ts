@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArtifactRef, RoutingDecision } from './router.ts';
+import type { QuotaSample } from './resources.ts';
 
 export interface ContextInput {
   taskId: string;
@@ -31,6 +32,7 @@ export interface WorkerReport {
 export interface ModeAgentBackend {
   classify(input: ContextInput): Promise<unknown>;
   implementMode1(input: WorkerInput): Promise<unknown>;
+  readQuota?(): Promise<QuotaSample | null>;
   recycleRole?(role: 'worker', workspacePath: string, handoff: string): Promise<string>;
   drainTelemetry?(): { sessionId: string | null; events: Array<{ method: string; threadId?: string; turnId?: string }>;
     tokenSamples: Array<{ threadId: string; turnId: string; total: unknown; last: unknown }> };

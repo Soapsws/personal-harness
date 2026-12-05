@@ -102,7 +102,7 @@ export class EnergyLedger {
         { defectId: input.id, testId: input.testId, reviewerInvocationId: input.reviewerInvocationId });
     });
   }
-  creditNovelPass(input: { testId: string; candidateCommit: string }) {
+  creditNovelPass(input: { testId: string; candidateCommit: string; reviewerInvocationId?: string }) {
     return this.store.transaction(() => {
       const test = this.store.db.prepare('SELECT * FROM mode3_tests WHERE task_id=? AND test_id=?').get(this.taskId, input.testId) as any;
       if (!test) throw new Error('unknown adversarial test');
@@ -110,15 +110,18 @@ export class EnergyLedger {
       const pass = this.store.db.prepare(`SELECT 1 FROM mode3_test_runs WHERE task_id=? AND test_id=?
         AND candidate_commit=? AND outcome='pass'`).get(this.taskId, input.testId, input.candidateCommit);
       if (!pass) throw new Error('novel pass credit needs a passing test');
+      const creditBatch = input.reviewerInvocationId ?? input.candidateCommit;
       const used = this.store.db.prepare(`SELECT COUNT(*) AS n FROM energy_events WHERE task_id=?
-        AND json_extract(evidence_json,'$.reason')='novel_pass' AND json_extract(evidence_json,'$.candidateCommit')=?`)
-        .get(this.taskId, input.candidateCommit) as any;
+        AND json_extract(evidence_json,'$.reason')='novel_pass'
+        AND COALESCE(json_extract(evidence_json,'$.creditBatch'), json_extract(evidence_json,'$.candidateCommit'))=?`)
+        .get(this.taskId, creditBatch) as any;
       if (used.n >= this.policy().maxNovelPassesPerRound) return 0;
       const insert = this.store.db.prepare('INSERT OR IGNORE INTO mode3_coverage VALUES (?, ?, ?, ?, ?)')
         .run(this.taskId, test.objective_id, input.testId, input.candidateCommit, at());
       if (insert.changes === 0) return 0;
       return this.add(-this.policy().novelPassDeduction, 'novel_pass', input.candidateCommit,
-        { objectiveId: test.objective_id, testId: input.testId, noveltyCategory: test.novelty_category });
+        { objectiveId: test.objective_id, testId: input.testId, noveltyCategory: test.novelty_category,
+          creditBatch, reviewerInvocationId: input.reviewerInvocationId ?? null });
     });
   }
 }
