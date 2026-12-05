@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.ts';
 import { MemoryService } from '../src/memory.ts';
 import { ExperienceService, PlaybookService } from '../src/learning.ts';
 import { JanitorService, type MaintenanceProposal } from '../src/janitor.ts';
+import { buildServer } from '../src/server.ts';
 
 test('stateless janitor maintains derived artifacts, experience summaries and playbook versions without rewriting sources', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-janitor-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -137,4 +138,24 @@ test('janitor daemon performs a due tick and shuts down on SIGTERM', async () =>
     assert.equal(exit, 0, error);
     assert.ok(cli('janitor-schedules')[0].last_input_hash);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('terminal service advances due maintenance under its own supervisor lock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-janitor-service-')), repo = join(root, 'repo'); mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
+  const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
+  const project = store.registerProject(repo), janitor = new JanitorService(store);
+  janitor.schedule(project, 'development', 60_000, 1, '2000-01-01T00:00:00.000Z');
+  const { app, shutdown } = await buildServer(store, 'test-secret');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('terminal did not tick due maintenance')), 3000);
+      const check = setInterval(() => {
+        const row = store.db.prepare('SELECT last_input_hash FROM maintenance_schedules WHERE project_id=?').get(project) as any;
+        if (row.last_input_hash) { clearInterval(check); clearTimeout(timeout); resolve(); }
+      }, 20);
+    });
+  } finally { await shutdown(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });

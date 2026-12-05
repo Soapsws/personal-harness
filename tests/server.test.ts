@@ -55,15 +55,62 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     const run = await app.inject({ method: 'GET', url: `/api/runs/${runId}`, headers });
     assert.equal(run.json().state, 'SATISFIED');
+    assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/resume`, headers })).statusCode, 409);
     const inspection = await app.inject({ method: 'GET', url: `/api/runs/${runId}/inspection`, headers });
     assert.equal(inspection.json().tasks.length, 1);
     assert.equal(inspection.json().invocations[0].status, 'completed');
     assert.deepEqual((await app.inject({ method: 'GET', url: `/api/projects/${projectId}/artifacts`, headers })).json(), []);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/runs/${runId}/diff`, headers })).statusCode, 404);
+    const candidate = store.createRun(projectId, 'Edit fixture', 'candidate');
+    const workspace = join(root, 'data', 'candidate-worktree');
+    git('worktree', 'add', '--detach', workspace, 'HEAD');
+    writeFileSync(join(workspace, 'README.md'), 'changed fixture\n');
+    execFileSync('git', ['-C', workspace, 'add', 'README.md']);
+    execFileSync('git', ['-C', workspace, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '-qm', 'candidate']);
+    const commit = execFileSync('git', ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    store.setWorkspace(candidate.taskId, workspace); store.setCandidateCommit(candidate.taskId, commit);
+    const diff = await app.inject({ method: 'GET', url: `/api/runs/${candidate.runId}/diff`, headers });
+    assert.equal(diff.statusCode, 200);
+    assert.match(diff.json().diff, /changed fixture/);
+    store.setWorkspace(candidate.taskId, repo);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/runs/${candidate.runId}/diff`, headers })).statusCode, 403);
+    store.setWorkspace(candidate.taskId, workspace);
+    store.transition(candidate.taskId, 'CREATED', 'READY');
+    store.transition(candidate.taskId, 'READY', 'RUNNING');
+    store.transition(candidate.taskId, 'RUNNING', 'VERIFYING');
+    store.transition(candidate.taskId, 'VERIFYING', 'SATISFIED');
+    const preview = (await app.inject({ method: 'GET', url: `/api/runs/${candidate.runId}/apply-preview`, headers })).json();
+    assert.equal(preview.status, 'ready');
+    assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${candidate.runId}/apply`, headers,
+      payload: { expectedHead: '0'.repeat(40), expectedCandidate: commit, confirmation: 'APPLY' } })).statusCode, 409);
+    writeFileSync(join(repo, 'untracked.txt'), 'owner edit');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/runs/${candidate.runId}/apply-preview`, headers })).json().status, 'blocked');
+    rmSync(join(repo, 'untracked.txt'));
+    const applied = await app.inject({ method: 'POST', url: `/api/runs/${candidate.runId}/apply`, headers,
+      payload: { expectedHead: preview.head, expectedCandidate: commit, confirmation: 'APPLY' } });
+    assert.equal(applied.json().status, 'applied');
+    assert.equal(git('rev-parse', 'HEAD'), commit);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${candidate.runId}/apply`, headers,
+      payload: { expectedHead: preview.head, expectedCandidate: commit, confirmation: 'APPLY' } })).json().status, 'already_applied');
     const events = await app.inject({ method: 'GET', url: `/api/events?projectId=${projectId}&limit=2`, headers });
     assert.equal(events.json().events.length, 2);
     const next = await app.inject({ method: 'GET',
       url: `/api/events?projectId=${projectId}&after=${events.json().events[1].sequence}`, headers });
     assert.ok(next.json().events.length > 0);
     assert.ok(next.json().events.every((event: any) => event.sequence > events.json().events[1].sequence));
+    const last = store.eventsAfter(projectId, 0, 5000).at(-1)!.sequence;
+    const stream = await app.injectWS(`/api/events/stream?projectId=${projectId}&after=${last}`, { headers });
+    const delivered = new Promise<number>((resolve, reject) => {
+      const seen = new Set<number>();
+      const timeout = setTimeout(() => reject(new Error(`stream stalled after ${seen.size} events`)), 10000);
+      stream.on('message', (data: Buffer) => {
+        seen.add(JSON.parse(data.toString()).sequence);
+        if (seen.size === 2000) { clearTimeout(timeout); resolve(seen.size); }
+      });
+    });
+    for (let i=0;i<2000;i++) store.appendEvent(projectId, runId, null, 'fixture.event', 'engine', { index:i });
+    assert.equal(await delivered, 2000);
+    stream.terminate();
   } finally { await app.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });

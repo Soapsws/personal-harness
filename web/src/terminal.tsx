@@ -3,6 +3,7 @@ import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockvi
 import { ReactFlow, Background, Controls, type Node, type Edge } from '@xyflow/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { create } from 'zustand';
+import uPlot from 'uplot';
 
 type Task = { id: string; state: string; phase: string; selectedMode: number | null; parentId?: string | null;
   candidateCommit: string | null; reasonCode: string | null };
@@ -20,11 +21,15 @@ type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;st
   resources: Array<{at:string;sampleJson:string}>;
   humanRequests: Array<{id:string;taskId:string;status:string;question:string;answer:string|null}> };
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
+type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
+type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
 type View = { projectId: string | null; runId: string | null; projects: Project[]; runs: Run[]; run: Run | null;
-  inspection: Inspection | null; artifacts: Artifact[]; events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
+  inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
+  events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
   addEvents: (events: Event[]) => void };
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
-  runId: localStorage.getItem('harness-run'), projects: [], runs: [], run: null, inspection: null, artifacts: [],
+  runId: localStorage.getItem('harness-run'), projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
+  applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
     if ('projectId' in patch) patch.projectId ? localStorage.setItem('harness-project', patch.projectId) : localStorage.removeItem('harness-project');
     if ('runId' in patch) patch.runId ? localStorage.setItem('harness-run', patch.runId) : localStorage.removeItem('harness-run');
@@ -48,6 +53,10 @@ const loadRuns = async (projectId: string) => useView.getState().set({ runs: awa
 const loadRun = async (runId: string) => useView.getState().set({ run: await request<Run>(`/api/runs/${encodeURIComponent(runId)}`) });
 const loadInspection = async (runId: string) => useView.getState().set({ inspection: await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`) });
 const loadArtifacts = async (projectId: string) => useView.getState().set({ artifacts: await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`) });
+const loadDiff = async (runId: string) => { const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/diff`);
+  useView.getState().set({ diff: response.ok ? await response.json() as Diff : null }); };
+const loadApplyPreview = async (runId:string) => useView.getState().set({applyPreview:await request<ApplyPreview>(
+  `/api/runs/${encodeURIComponent(runId)}/apply-preview`)});
 
 function useConnection() {
   const projectId = useView(v => v.projectId), runId = useView(v => v.runId);
@@ -59,7 +68,7 @@ function useConnection() {
     const start = async () => {
       await loadRuns(projectId);
       await loadArtifacts(projectId);
-      let after = 0;
+      let after = useView.getState().events.at(-1)?.sequence ?? 0;
       while (!closed) {
         const page = await request<{ events: Event[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&after=${after}&limit=500`);
         useView.getState().addEvents(page.events);
@@ -77,7 +86,7 @@ function useConnection() {
         refresh = window.setTimeout(() => {
           void loadRuns(projectId);
           const selected = useView.getState().runId;
-          if (selected) { void loadRun(selected); void loadInspection(selected); }
+          if (selected) { void loadRun(selected); void loadInspection(selected); void loadDiff(selected); void loadApplyPreview(selected); }
           void loadArtifacts(projectId);
         }, 250);
       };
@@ -88,8 +97,9 @@ function useConnection() {
     return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
   }, [projectId]);
   useEffect(() => { if (runId) {
-    void Promise.all([loadRun(runId),loadInspection(runId)]).catch(error => useView.getState().set({ error: String(error) }));
-  } else useView.getState().set({ run: null, inspection: null }); }, [runId]);
+    void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
+      .catch(error => useView.getState().set({ error: String(error) }));
+  } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
 }
 
 function ProjectPanel() {
@@ -194,12 +204,40 @@ function ResourcePanel() {
   const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
   return <div className="panel pad"><h2>Resources & adversarial monitor</h2>
     <div className="metric"><span>ACCOUNT QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
+    <QuotaPlot samples={inspection?.resources ?? []}/>
     {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
       <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
     <div className="metric"><span>ENERGY DELTAS</span><b>{energy ?? 'unknown'}</b></div>
     <div className="section-label">RECENT ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
       <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
     {!inspection && <div className="empty">Select a run to inspect measured resources.</div>}</div>;
+}
+
+function QuotaPlot({samples}:{samples:Inspection['resources']}) {
+  const host=useRef<HTMLDivElement>(null);
+  const series=useMemo(()=>{
+    const reported=samples.map(row=>({at:Date.parse(row.at)/1000,sample:JSON.parse(row.sampleJson)}))
+      .filter(row=>row.sample.kind==='account_quota' && row.sample.windows?.length);
+    const id=reported[0]?.sample.windows[0].id as string | undefined;
+    return {id,points:reported.reverse().flatMap(row=>{
+      const window=row.sample.windows.find((item:{id:string})=>item.id===id);
+      return window?[{at:row.at,used:window.usedPercent as number}]:[];
+    })};
+  },[samples]);
+  useEffect(()=>{
+    if(!host.current || series.points.length<2) return;
+    const element=host.current;
+    const chart=new uPlot({width:Math.max(200,element.clientWidth),height:130,
+      scales:{x:{time:true},y:{range:[0,100]}},axes:[{stroke:'#829caf',grid:{stroke:'#263a4a'}},
+        {stroke:'#829caf',grid:{stroke:'#263a4a'},values:(_u,values)=>values.map(value=>`${value}%`)}],
+      series:[{}, {label:`${series.id} used`,stroke:'#4dc4cf',width:2,fill:'rgba(77,196,207,.08)'}]},
+      [series.points.map(row=>row.at),series.points.map(row=>row.used)],element);
+    const resize=new ResizeObserver(()=>chart.setSize({width:Math.max(200,element.clientWidth),height:130}));
+    resize.observe(element);
+    return ()=>{resize.disconnect();chart.destroy();};
+  },[series]);
+  return series.points.length>=2?<div className="quota-plot" ref={host} aria-label={`Reported ${series.id} quota use over time`}/>:
+    <p className="muted">Quota trend unavailable; at least two reported samples are needed.</p>;
 }
 
 function MemoryPanel() {
@@ -222,12 +260,28 @@ function TestingPanel() {
 }
 
 function ControlsPanel() {
-  const inspection=useView(v=>v.inspection), runId=useView(v=>v.runId), set=useView(v=>v.set);
+  const inspection=useView(v=>v.inspection), runId=useView(v=>v.runId), run=useView(v=>v.run), set=useView(v=>v.set);
+  const applyPreview=useView(v=>v.applyPreview);
   const [answers,setAnswers]=useState<Record<string,string>>({});
   const answer=async (id:string) => { try { await request(`/api/human-requests/${encodeURIComponent(id)}/answer`,{
     method:'POST',body:JSON.stringify({answer:answers[id]})}); if(runId) await loadInspection(runId); }
     catch(error){set({error:String(error)});} };
-  return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Resume an eligible paused run from the CLI.</p>
+  const latest = inspection?.humanRequests[0];
+  const canResume = !!run && run.tasks[0]?.state==='AWAITING_USER' && [1,2,3].includes(run.tasks[0].selectedMode ?? 0)
+    && latest?.status==='answered';
+  const resume = async () => { if(!runId) return; try { await request(`/api/runs/${encodeURIComponent(runId)}/resume`,{
+    method:'POST'}); await loadRun(runId); } catch(error){set({error:String(error)});} };
+  const apply = async () => { if(!runId || applyPreview?.status!=='ready' || !applyPreview.head || !applyPreview.candidate) return;
+    if(!window.confirm(`Fast-forward the clean primary checkout from ${short(applyPreview.head)} to ${short(applyPreview.candidate)}?\n\n${applyPreview.files ?? ''}`)) return;
+    try { await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
+      expectedHead:applyPreview.head,expectedCandidate:applyPreview.candidate,confirmation:'APPLY'})});
+      await loadApplyPreview(runId); } catch(error){set({error:String(error)});} };
+  return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Only safe paused checkpoints can resume automatically.</p>
+    {canResume && <button onClick={()=>void resume()}>Resume run</button>}
+    <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
+    {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
+      <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??
+      (applyPreview?.status==='applied'?'Candidate already applied.':'No accepted candidate selected.')}</p>}
     {inspection?.humanRequests.length ? inspection.humanRequests.map(item=><div className="detail stack" key={item.id}>
       <div><b className={`state ${item.status}`}>{item.status}</b> <code>{short(item.taskId)}</code></div><p>{item.question}</p>
       {item.status==='pending' ? <div className="inline"><input aria-label={`Answer ${short(item.id)}`} value={answers[item.id]??''}
@@ -235,12 +289,20 @@ function ControlsPanel() {
       : <small>Answer: {item.answer}</small>}</div>) : <div className="empty">No pending questions for this run.</div>}</div>;
 }
 
+function CodePanel() {
+  const diff=useView(v=>v.diff), run=useView(v=>v.run);
+  return <div className="panel pad"><h2>Codebase & candidate diff</h2>{diff ? <><div className="metric"><span>COMMIT</span><code>{diff.commit}</code></div>
+    {diff.truncated && <p className="muted">Diff truncated at 200,000 characters.</p>}
+    <pre className="diff">{diff.diff || 'Candidate commit has no textual diff.'}</pre></>:
+    <div className="empty">{run?'No candidate diff is available for this run.':'Select a run to inspect candidate changes.'}</div>}</div>;
+}
+
 const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph: GraphPanel,
   events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
-  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel };
+  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel };
 const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
   events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
-  memory:'Memory', testing:'Tests', controls:'Controls' };
+  memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
 const layoutKey = 'personal-harness-layout-v1';
 export function App() {
   useConnection();

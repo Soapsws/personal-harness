@@ -1,7 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import staticFiles from '@fastify/static';
@@ -14,6 +15,8 @@ import { Mode2Controller } from './mode2-controller.ts';
 import { Mode3Controller } from './mode3-controller.ts';
 import { Mode4Controller } from './mode4.ts';
 import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
+import { ApplyService } from './apply.ts';
+import { runJanitorTick } from './janitor-runner.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock' };
 const safeEqual = (a: string, b: string) => {
@@ -40,8 +43,20 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   if (existsSync(join(dist, 'index.html')))
     await app.register(staticFiles, { root: join(dist, 'assets'), prefix: '/assets/' });
   const active = new Map<string, Promise<unknown>>();
+  const activeRuns = new Map<string, Promise<unknown>>();
+  let shuttingDown = false;
   const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
   let timer: NodeJS.Timeout | undefined;
+  let janitorTimer: NodeJS.Timeout | undefined;
+  let maintenance: Promise<void> | undefined;
+  const tickMaintenance = () => {
+    if (maintenance || shuttingDown) return;
+    maintenance = runJanitorTick(store).then(rows => {
+      for (const row of rows) if (row.status === 'failed')
+        console.error(`janitor schedule ${row.scheduleId} batch ${row.batchId} failed`);
+    }).catch(error => console.error('janitor tick failed:', error))
+      .finally(() => { maintenance = undefined; });
+  };
   const authenticated = (request: any) => {
     const cookie = /(?:^|;\s*)harness_session=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
@@ -113,6 +128,39 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       humanRequests: taskRows(`SELECT id,task_id AS taskId,status,question,answer FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 100`)
     };
   });
+  app.get('/api/runs/:id/diff', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const taskId = (request.query as any)?.taskId;
+    const task = taskId ? run.tasks.find(row => row.id === taskId) : run.tasks.find(row => row.candidateCommit);
+    if (!task?.candidateCommit || !task.workspacePath || !/^[0-9a-f]{40}$/.test(task.candidateCommit))
+      return reply.code(404).send({ error: 'candidate diff unavailable' });
+    let path: string, root: string;
+    try { path = realpathSync(resolve(task.workspacePath)); root = realpathSync(resolve(store.config.dataDir)); }
+    catch { return reply.code(404).send({ error: 'candidate workspace unavailable' }); }
+    const rel = relative(root, path);
+    if (rel.startsWith('..') || rel === '' || rel.startsWith('/'))
+      return reply.code(403).send({ error: 'workspace outside supervisor data' });
+    try {
+      const diff = execFileSync('git', ['-C', path, 'diff', '--no-ext-diff', '--unified=3',
+        `${task.candidateCommit}^`, task.candidateCommit], { encoding: 'utf8', maxBuffer: 2_000_000 });
+      return { taskId: task.id, commit: task.candidateCommit, diff: diff.slice(0, 200_000),
+        truncated: diff.length > 200_000 };
+    } catch { return reply.code(409).send({ error: 'candidate diff could not be read' }); }
+  });
+  app.get('/api/runs/:id/apply-preview', async (request, reply) => {
+    try { return new ApplyService(store).preview((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run or repository' }); }
+  });
+  app.post('/api/runs/:id/apply', async (request, reply) => {
+    try {
+      const body = request.body;
+      return new ApplyService(store).apply((request.params as any).id,
+        stringField(body, 'expectedHead', 40), stringField(body, 'expectedCandidate', 40),
+        stringField(body, 'confirmation', 10));
+    } catch (error) { return reply.code(409).send({ error: String(error) }); }
+  });
   app.get('/api/projects/:id/artifacts', async (request, reply) => {
     const projectId = (request.params as any).id;
     try { store.projectPath(projectId); }
@@ -146,7 +194,31 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       stringField(request.body, 'answer', 4000)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
+  app.post('/api/runs/:id/resume', async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const task = run.tasks[0];
+    if (activeRuns.has(run.id)) return reply.code(409).send({ error: 'run already active' });
+    if (task.state !== 'AWAITING_USER' || ![1, 2, 3].includes(task.selectedMode ?? 0))
+      return reply.code(409).send({ error: 'run has no supported safe resume point' });
+    const answer = store.db.prepare('SELECT status FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(task.id) as { status: string } | undefined;
+    if (answer?.status !== 'answered') return reply.code(409).send({ error: 'current question must be answered' });
+    let backend: CodexModeBackend;
+    try { backend = await CodexModeBackend.open(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const job = task.selectedMode === 1 ? new Mode1Controller(store, backend).resume(run.id)
+      : task.selectedMode === 2 ? new Mode2Controller(store, backend).resume(run.id)
+      : new Mode3Controller(store, backend).resume(run.id);
+    activeRuns.set(run.id, job);
+    void job.catch(error => app.log.error({ error: String(error), runId: run.id }, 'resume failed'))
+      .finally(async () => { activeRuns.delete(run.id); await backend.close(); });
+    return reply.code(202).send({ runId: run.id, active: true });
+  });
   app.post('/api/runs', async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let input: StartRun;
     try {
       input = { projectId: stringField(request.body, 'projectId', 200),
@@ -169,12 +241,13 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
         : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
         : new Mode4Controller(store, backend!, new Mode4CodexLeaves(store)).run(input.projectId, input.request, input.key, 4);
-      active.set(operation, job);
-      void job.catch(error => {
-        app.log.error({ error: String(error), operation }, 'run failed');
-      }).finally(async () => { active.delete(operation); await backend?.close(); });
       const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
         .get(input.projectId, input.key) as { id: string } | undefined;
+      active.set(operation, job);
+      if (row) activeRuns.set(row.id, job);
+      void job.catch(error => {
+        app.log.error({ error: String(error), operation }, 'run failed');
+      }).finally(async () => { active.delete(operation); if (row) activeRuns.delete(row.id); await backend?.close(); });
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     } catch (error) {
       await backend?.close();
@@ -202,6 +275,18 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }
   }, 150);
   timer.unref();
-  app.addHook('onClose', async () => { if (timer) clearInterval(timer); for (const client of sockets) client.socket.close(); });
-  return { app, accessToken };
+  janitorTimer = setInterval(tickMaintenance, 60_000);
+  janitorTimer.unref();
+  tickMaintenance();
+  app.addHook('onClose', async () => {
+    if (timer) clearInterval(timer);
+    if (janitorTimer) clearInterval(janitorTimer);
+    for (const client of sockets) client.socket.close();
+    await maintenance;
+  });
+  return { app, accessToken, async shutdown() {
+    shuttingDown = true;
+    await app.close();
+    await Promise.allSettled([...activeRuns.values()]);
+  } };
 }
