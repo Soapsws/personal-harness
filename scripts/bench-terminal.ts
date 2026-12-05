@@ -9,6 +9,7 @@ import { buildServer } from '../src/server.ts';
 
 // Reproducible local service benchmark. No model turn or network listener is started.
 const count = 2000;
+const profile=process.argv.includes('--steady')?'steady':'burst';
 const percentile = (values: number[], p: number) => values.slice().sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
 const root = mkdtempSync(join(tmpdir(), 'harness-terminal-bench-'));
 const repo = join(root, 'repo');
@@ -38,11 +39,14 @@ try {
       if (latencies.length === count) { clearTimeout(timeout); resolve(); }
     });
   });
-  for(let i=0;i<count;i++) store.appendEvent(projectId,null,null,'benchmark.event','engine',
-    { index:i, emittedAt:performance.now() });
+  for(let i=0;i<count;i++){
+    store.appendEvent(projectId,null,null,'benchmark.event','engine',
+      { index:i, emittedAt:performance.now() });
+    if(profile==='steady' && i<count-1)await new Promise(resolve=>setTimeout(resolve,10));
+  }
   await done;
   const wallMs=performance.now()-started, cpu=process.cpuUsage(before);
-  console.log(JSON.stringify({ events:count, wallMs:Math.round(wallMs),
+  console.log(JSON.stringify({ profile,events:count, wallMs:Math.round(wallMs),
     throughputPerSecond:Math.round(count*1000/wallMs),
     deliveryMs:{median:Math.round(percentile(latencies,0.5)),p95:Math.round(percentile(latencies,0.95)),
       max:Math.round(Math.max(...latencies))},
