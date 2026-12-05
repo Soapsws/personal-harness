@@ -13,6 +13,8 @@ export class AppServer {
   private pending = new Map<number, Pending>();
   private listeners = new Set<(message: Rpc) => void>();
   private exited = false;
+  private interruptRequested = false;
+  private activeTurns = new Map<string,string>();
   readonly events: Array<{ method: string; threadId?: string; turnId?: string }> = [];
   readonly itemTypes: string[] = [];
   readonly tokenSamples: Array<{ threadId: string; turnId: string; total: any; last: any }> = [];
@@ -90,6 +92,7 @@ export class AppServer {
   }
   async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
     options: { sandboxPolicy?: Json; outputSchema?: Json } = {}) {
+    if (this.interruptRequested) throw new Error('turn interrupted by user');
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
       if (msg.method === 'item/completed' && msg.params?.threadId === threadId && msg.params?.item?.type === 'agentMessage')
@@ -103,9 +106,18 @@ export class AppServer {
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {})
     });
     const turnId = started.turn.id as string;
+    this.activeTurns.set(threadId,turnId);
+    if (this.interruptRequested) await this.request('turn/interrupt',{threadId,turnId},10000);
     const completed = await this.waitFor(m => m.method === 'turn/completed' && m.params?.threadId === threadId && m.params?.turn?.id === turnId, timeoutMs);
+    if (this.interruptRequested) throw new Error('turn interrupted by user');
     return { turnId, status: completed.params.turn.status, error: completed.params.turn.error, messages };
-    } finally { this.listeners.delete(listener); }
+    } finally { this.activeTurns.delete(threadId); this.listeners.delete(listener); }
+  }
+  async interruptActiveTurns() {
+    this.interruptRequested = true;
+    const turns=[...this.activeTurns].map(([threadId,turnId])=>
+      this.request('turn/interrupt',{threadId,turnId},10000));
+    await Promise.allSettled(turns);
   }
   async close() {
     if (this.exited) return;

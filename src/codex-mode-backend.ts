@@ -162,6 +162,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     } catch (error) { await server.close(); throw error; }
   }
   async close() { await this.blindServer?.close(); await this.server.close(); }
+  async interruptActiveTurns() {
+    await Promise.all([this.server.interruptActiveTurns(),this.blindServer?.interruptActiveTurns()]);
+  }
   async recycleRole(role: 'worker', workspacePath: string, handoff: string): Promise<string> {
     if (role !== 'worker' || (!this.mode2WorkerThreadId && !this.mode3WorkerThreadId) || !handoff.trim())
       throw new Error('worker handoff requires an existing idle worker thread');

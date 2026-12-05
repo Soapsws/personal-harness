@@ -176,6 +176,9 @@ function ConversationPanel() {
       method:'POST',body:JSON.stringify({answer:chatAnswers[messageId]})});
     await loadConversation(conversationId);
   }catch(error){set({error:String(error)});}};
+  const interruptDiscussion=async(runId:string)=>{try{await request(`/api/runs/${encodeURIComponent(runId)}/interrupt`,{
+    method:'POST'});if(conversationId)await loadConversation(conversationId);
+  }catch(error){set({error:String(error)});}};
   const submit = async () => {
     if (!projectId || !prompt.trim() || busy) return;
     setBusy(true);
@@ -188,6 +191,8 @@ function ConversationPanel() {
     {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
       <div className="section-label">{message.role.toUpperCase()} · {time(message.createdAt)}{message.runId?` · RUN ${short(message.runId)}`:''}</div>
       {message.content}{message.runState && <p>{message.runState}</p>}
+      {message.role==='user' && !message.id.startsWith('task_') && message.runState==='RUNNING' && message.runId &&
+        <button onClick={()=>void interruptDiscussion(message.runId!)}>Interrupt discussion</button>}
       {message.role==='user' && message.runState==='AWAITING_USER' && <div className="chat-pause">
         <p>{message.humanQuestion ?? 'This discussion is waiting for a resource decision.'}</p>
         <div className="inline"><input aria-label="Resume answer" placeholder="Your answer" value={chatAnswers[message.id]??''}

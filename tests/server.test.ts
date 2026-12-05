@@ -17,10 +17,16 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
   let discussionTurns = 0;
   let pauseDiscussion = false;
+  let interruptBlocked:(()=>void)|null=null;
   const { app } = await buildServer(store, 'test-secret', async () => ({
     readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [{ id:'short',
       usedPercent: pauseDiscussion ? 99 : 0, resetsAt: null, durationMins: 60 }], source: 'test' }), close: async () => {},
-    communicate: async () => { discussionTurns++; return 'The fixture is ready.'; }
+    communicate: async ({message}) => { discussionTurns++;
+      if(message==='Hold until stopped')return await new Promise<string>((_resolve,reject)=>{
+        interruptBlocked=()=>reject(new Error('interrupted by fixture'));
+      });
+      return 'The fixture is ready.'; },
+    interruptActiveTurns:async()=>{interruptBlocked?.();interruptBlocked=null;}
   }), () => ({ run: async (_prompt, emit) => {
     emit('mock.started', {});
     await new Promise(resolve => setTimeout(resolve, 700));
@@ -104,6 +110,20 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal(discussionTurns,2);
+    const blocking=(await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'Hold until stopped',messageId:'message-three'}})).json();
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('blocking discussion did not start')),3000);
+      const check=setInterval(()=>{if(interruptBlocked){clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${blocking.runId}/interrupt`,headers})).statusCode,202);
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('discussion did not interrupt')),3000);
+      const check=setInterval(()=>{if(store.run(blocking.runId).state==='INTERRUPTED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
+      .messages.filter((row:any)=>row.runId===blocking.runId && row.role==='assistant').length,0);
     const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
     const received = new Promise<any>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('no streamed event')), 3000);
@@ -117,6 +137,14 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(started.statusCode, 202);
     const runId = started.json().runId;
     assert.ok(runId);
+    const concurrent=await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Second concurrent mock',key:'two',mode:'mock'}});
+    assert.equal(concurrent.statusCode,202);
+    const concurrentId=concurrent.json().runId;
+    assert.notEqual(concurrentId,runId);
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${runId}/interrupt`,headers})).statusCode,409);
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Second concurrent mock',key:'two',mode:'mock'}})).json().runId,concurrentId);
     assert.equal((await app.inject({method:'POST',url:`/api/runs/${runId}/cancel`,headers})).statusCode,409);
     assert.ok((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
       .messages.some((row:any)=>row.runId===runId && row.content==='Say hello'));
@@ -134,6 +162,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     const run = await app.inject({ method: 'GET', url: `/api/runs/${runId}`, headers });
     assert.equal(run.json().state, 'SATISFIED');
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('concurrent mock did not complete')),3000);
+      const check=setInterval(()=>{if(store.run(concurrentId).state==='SATISFIED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/resume`, headers })).statusCode, 409);
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/retry`, headers,
       payload:{key:'retry-one'} })).statusCode, 409);

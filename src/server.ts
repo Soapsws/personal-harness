@@ -41,7 +41,7 @@ const stringField = (body: any, name: string, max: number) => {
 };
 
 type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'close'> &
-  Partial<Pick<CodexModeBackend, 'drainTelemetry'>>;
+  Partial<Pick<CodexModeBackend, 'drainTelemetry' | 'interruptActiveTurns'>>;
 export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
   openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
   mockFactory: () => AgentBackend = () => new MockBackend()) {
@@ -52,6 +52,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     await app.register(staticFiles, { root: join(dist, 'assets'), prefix: '/assets/' });
   const active = new Map<string, Promise<unknown>>();
   const activeRuns = new Map<string, Promise<unknown>>();
+  const activeDiscussions = new Map<string, DiscussionBackend>();
+  const interruptRequests = new Set<string>();
   let shuttingDown = false;
   const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
   let timer: NodeJS.Timeout | undefined;
@@ -82,6 +84,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
           history: conversation.messages.filter((row:any) => row.id !== messageId)
             .map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
+        if (interruptRequests.has(runId)) throw new Error('discussion interrupted by user');
         const telemetry = backend.drainTelemetry?.();
         if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
         if (telemetry) {
@@ -100,9 +103,13 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         service.append(conversation.id, `${messageId}_reply`, 'assistant', answer, runId);
         store.transition(taskId, 'VERIFYING', 'SATISFIED');
       } catch (error) {
-        if (invocationId) store.finishInvocation(invocationId, 'failed');
+        if (invocationId) store.finishInvocation(invocationId, interruptRequests.has(runId)?'interrupted':'failed');
         const state = store.task(taskId).state;
-        if (error instanceof ResourceAdmissionError) {
+        if (interruptRequests.has(runId)) {
+          store.appendEvent(conversation.projectId,runId,taskId,'conversation.interrupted','human',{});
+          if (['CREATED','READY','RUNNING','VERIFYING'].includes(state))
+            store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        } else if (error instanceof ResourceAdmissionError) {
           store.requestUser(taskId, `Communicative turn paused: ${error.message}`);
           store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
         } else {
@@ -113,7 +120,9 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       }
     })();
     activeRuns.set(runId, job);
-    void job.finally(async () => { activeRuns.delete(runId); await backend.close(); });
+    activeDiscussions.set(runId,backend);
+    void job.finally(async () => { activeRuns.delete(runId); activeDiscussions.delete(runId);
+      interruptRequests.delete(runId); await backend.close(); });
   };
   const authenticated = (request: any) => {
     const cookie = /(?:^|;\s*)harness_session=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -445,6 +454,22 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       return reply.code(409).send({ error: 'run cannot be cancelled at an active or terminal checkpoint' });
     store.transition(task.id, task.state, 'CANCELLED', 'user_cancelled');
     return { runId: run.id, state: 'CANCELLED' };
+  });
+  app.post('/api/runs/:id/interrupt', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run=store.run((request.params as any).id); }
+    catch { return reply.code(404).send({error:'unknown run'}); }
+    const backend=activeDiscussions.get(run.id);
+    if (!backend?.interruptActiveTurns || !activeRuns.has(run.id) ||
+      !['RUNNING','VERIFYING'].includes(run.tasks[0]?.state))
+      return reply.code(409).send({error:'active discussion interruption unavailable for this run'});
+    if (!interruptRequests.has(run.id)) {
+      interruptRequests.add(run.id);
+      store.appendEvent(run.projectId,run.id,run.tasks[0].id,'conversation.interrupt_requested','human',{});
+      void backend.interruptActiveTurns().catch(error =>
+        app.log.error({error:String(error),runId:run.id},'discussion interruption request failed'));
+    }
+    return reply.code(202).send({runId:run.id,interruptRequested:true});
   });
   app.post('/api/runs', async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
