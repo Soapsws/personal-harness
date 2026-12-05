@@ -51,7 +51,8 @@ const time = (date: string) => new Date(date).toLocaleTimeString();
 const loadProjects = async () => {const projects=await request<Project[]>('/api/projects');
   const state=useView.getState();
   if(!state.projectId || !projects.some(project=>project.id===state.projectId))
-    state.set({projects,projectId:null,runId:null,conversationId:null,error:null});
+    state.set({projects,projectId:projects.length===1?projects[0].id:null,
+      runId:null,conversationId:null,error:null});
   else state.set({projects});};
 const loadRuns = async (projectId: string) => {const raw=await request<unknown>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
   if(!Array.isArray(raw) || !raw.every(isApiRun) || raw.some(run=>run.projectId!==projectId))
@@ -531,7 +532,7 @@ const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph:
 const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
   events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
   memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
-const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v4':'personal-harness-layout-v4';
+const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v5':'personal-harness-layout-v5';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
@@ -540,6 +541,7 @@ export function App() {
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
   const compactRef=useRef(compact),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
+  const run=useView(v=>v.run),eventCount=useView(v=>v.events.length);
   const error=useView(v=>v.error), set=useView(v=>v.set);
   const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
     rebuilding.current=true;
@@ -560,7 +562,7 @@ export function App() {
         dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,initialHeight:300,position:{referencePanel:'graph',direction:'below'}});
         requestAnimationFrame(()=>{
           dock.getPanel('projects')?.group.api.setSize({width:220});
-          dock.getPanel('graph')?.group.api.setSize({width:Math.min(410,Math.max(280,window.innerWidth*.31))});
+          dock.getPanel('graph')?.group.api.setSize({width:Math.min(620,Math.max(300,window.innerWidth*.38))});
         });
       }
       setVisible(dock.panels.map(panel=>panel.id));
@@ -601,5 +603,6 @@ export function App() {
       className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
     <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main>
-    <footer><span>Local supervisor · factual event stream</span><span>Panel layout stored on this device</span></footer></div>;
+    <footer><span>{run?`RUN ${short(run.id)} · ${run.state}`:'No run selected'}</span>
+      <span>{eventCount} events in cache</span></footer></div>;
 }
