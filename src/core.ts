@@ -6,9 +6,9 @@ export type RunState = 'ACTIVE' | 'SATISFIED' | 'FAILED' | 'CANCELLED' | 'INTERR
 export type ReasonCode = 'started' | 'mock_completed' | 'mock_failed' | 'mode1_completed' | 'mode2_completed' | 'mode3_completed' | 'mode4_completed' | 'process_restart' | 'user_cancelled' | 'user_interrupted' | 'invalid_result' | 'no_progress' | 'retry_limit' | 'budget_exhausted' | 'resource_deferred' | 'isolation_unavailable' | 'verification_stalled' | 'mode_not_implemented' | 'worker_blocked' | 'review_rejected';
 
 export const transitions: Record<TaskState, readonly TaskState[]> = {
-  CREATED: ['ROUTING', 'READY', 'FAILED', 'CANCELLED'],
-  ROUTING: ['READY', 'AWAITING_USER', 'FAILED', 'CANCELLED'],
-  READY: ['RUNNING', 'AWAITING_USER', 'FAILED', 'CANCELLED'],
+  CREATED: ['ROUTING', 'READY', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
+  ROUTING: ['READY', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
+  READY: ['RUNNING', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
   RUNNING: ['VERIFYING', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
   VERIFYING: ['SATISFIED', 'RUNNING', 'AWAITING_USER', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
   AWAITING_USER: ['READY', 'RUNNING', 'VERIFYING', 'FAILED', 'CANCELLED'],

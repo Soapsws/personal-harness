@@ -7,6 +7,10 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
+export class UserInterruptionError extends Error {
+  constructor() { super('turn interrupted by user'); }
+}
+
 export class AppServer {
   private proc: ChildProcessWithoutNullStreams;
   private nextId = 1;
@@ -92,7 +96,7 @@ export class AppServer {
   }
   async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
     options: { sandboxPolicy?: Json; outputSchema?: Json } = {}) {
-    if (this.interruptRequested) throw new Error('turn interrupted by user');
+    if (this.interruptRequested) throw new UserInterruptionError();
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
       if (msg.method === 'item/completed' && msg.params?.threadId === threadId && msg.params?.item?.type === 'agentMessage')
@@ -109,7 +113,7 @@ export class AppServer {
     this.activeTurns.set(threadId,turnId);
     if (this.interruptRequested) await this.request('turn/interrupt',{threadId,turnId},10000);
     const completed = await this.waitFor(m => m.method === 'turn/completed' && m.params?.threadId === threadId && m.params?.turn?.id === turnId, timeoutMs);
-    if (this.interruptRequested) throw new Error('turn interrupted by user');
+    if (this.interruptRequested) throw new UserInterruptionError();
     return { turnId, status: completed.params.turn.status, error: completed.params.turn.error, messages };
     } finally { this.activeTurns.delete(threadId); this.listeners.delete(listener); }
   }

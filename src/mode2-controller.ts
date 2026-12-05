@@ -11,6 +11,7 @@ import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import type { TaskState } from './core.ts';
 import { ContextRequests } from './context-requests.ts';
 import { HandoffService } from './handoff.ts';
+import { UserInterruptionError } from './spike.ts';
 
 function git(path: string, ...args: string[]) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -178,8 +179,12 @@ export class Mode2Controller {
         round++;
       }
     } catch (error) {
-      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      if (invocationId) this.store.finishInvocation(invocationId,error instanceof UserInterruptionError?'interrupted':'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof UserInterruptionError) {
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof ResourceAdmissionError) return this.resourcePause(taskId, runId, state, error);
       if (state === 'CREATED' || state === 'ROUTING' || state === 'READY' || state === 'RUNNING' || state === 'VERIFYING')
         this.store.transition(taskId, state, 'FAILED', 'invalid_result');
@@ -291,8 +296,12 @@ export class Mode2Controller {
         round++;
       }
     } catch (error) {
-      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      if (invocationId) this.store.finishInvocation(invocationId,error instanceof UserInterruptionError?'interrupted':'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof UserInterruptionError) {
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof ResourceAdmissionError) return this.resourcePause(taskId, runId, state, error);
       if (state === 'RUNNING' || state === 'VERIFYING') this.store.transition(taskId, state, 'FAILED', 'invalid_result');
       this.store.appendEvent(projectId, runId, taskId, 'mode2.resume_error', 'engine', { message: String(error) });
@@ -325,7 +334,7 @@ export class Mode2Controller {
             JSON.stringify({ answer: response.answer, provenance: response.provenance }));
           this.store.finishInvocation(invocationId, 'completed');
           if (response.status === 'available') newEvidence = true;
-        } catch (error) { this.store.finishInvocation(invocationId, 'failed'); throw error; }
+        } catch (error) { this.store.finishInvocation(invocationId,error instanceof UserInterruptionError?'interrupted':'failed'); throw error; }
       }
       results.push({ query, status: item.status, result: item.result });
     }

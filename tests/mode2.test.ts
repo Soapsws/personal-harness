@@ -8,6 +8,7 @@ import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
 import { Mode2Controller } from '../src/mode2-controller.ts';
 import { MockMode2Backend, validateReviewReport, type ReviewInput, type ReviewReport } from '../src/mode2.ts';
+import { UserInterruptionError } from '../src/spike.ts';
 
 function fixture(options: Record<string, unknown> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-m4-'));
@@ -24,6 +25,35 @@ function review(input: ReviewInput, approved: boolean, findings = approved ? [] 
   return { turnStatus: 'completed', candidateCommit: input.candidateCommit, approved, findings, resolvedFindingIds,
     checks: [{ id: 'value', outcome: approved ? 'pass' : 'fail' }], summary: approved ? 'correct' : 'incorrect' };
 }
+
+test('Mode 2 marks an interrupted routing turn without accepting a candidate', async () => {
+  const f=fixture(),store=new Store(f.config);
+  try{
+    class InterruptedBackend extends MockMode2Backend {
+      async classify():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode2Controller(store,new InterruptedBackend([],[]))
+      .run(store.registerProject(f.repo),'Set value','interrupted-routing');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.equal(run.tasks[0].reasonCode,'user_interrupted');
+    assert.equal(run.tasks[0].candidateCommit,null);
+  }finally{store.close();f.cleanup();}
+});
+
+test('Mode 2 preserves an isolated workspace after worker interruption', async () => {
+  const f=fixture(),store=new Store(f.config);
+  try{
+    class InterruptedBackend extends MockMode2Backend {
+      async implementMode2():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode2Controller(store,new InterruptedBackend([],[]))
+      .run(store.registerProject(f.repo),'Set value','interrupted-worker');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.ok(run.tasks[0].workspacePath);
+    assert.equal(run.tasks[0].candidateCommit,null);
+    assert.equal((store.db.prepare("SELECT status FROM invocations WHERE role='worker'").get() as any).status,'interrupted');
+  }finally{store.close();f.cleanup();}
+});
 
 test('independent reviewer rejects first candidate and approves a repaired snapshot', async () => {
   const f = fixture(); const store = new Store(f.config);

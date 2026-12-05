@@ -9,6 +9,7 @@ import { Store } from '../src/store.ts';
 import { Mode3Controller } from '../src/mode3-controller.ts';
 import { defaultMode3Decision, type AdversarialTest, type Mode3Backend,
   type Mode3Plan, type TestOutcome, type TestRunner } from '../src/mode3.ts';
+import { UserInterruptionError } from '../src/spike.ts';
 
 function fixture(overrides: Record<string, unknown> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-m5-'));
@@ -65,6 +66,35 @@ const runner: TestRunner = { async run(snapshotPath, test) {
   const correct = readFileSync(join(snapshotPath, 'value.txt'), 'utf8') === 'correct\n';
   return { testId: test.id, kind: test.kind, outcome: correct ? 'pass' : 'fail', summary: correct ? 'black-box pass' : 'black-box fail' };
 } };
+
+test('Mode 3 marks an interrupted routing turn without accepting a candidate', async () => {
+  const f=fixture(),store=new Store(f.config);
+  try{
+    class InterruptedBackend extends MockBackend {
+      async classify():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode3Controller(store,new InterruptedBackend(),runner,()=>{})
+      .run(store.registerProject(f.repo),'Set value','interrupted-routing');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.equal(run.tasks[0].reasonCode,'user_interrupted');
+    assert.equal(run.tasks[0].candidateCommit,null);
+  }finally{store.close();f.cleanup();}
+});
+
+test('Mode 3 interrupts an active role without accepting a candidate', async () => {
+  const f=fixture(),store=new Store(f.config);
+  try{
+    class InterruptedBackend extends MockBackend {
+      async questions():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode3Controller(store,new InterruptedBackend(),runner,()=>{})
+      .run(store.registerProject(f.repo),'Set value','interrupted-role');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.ok(run.tasks[0].workspacePath);
+    assert.equal(run.tasks[0].candidateCommit,null);
+    assert.equal((store.db.prepare("SELECT status FROM invocations WHERE role='worker'").get() as any).status,'interrupted');
+  }finally{store.close();f.cleanup();}
+});
 
 test('Mode 3 explores, plans, repairs a confirmed defect and accepts only final reviewed candidate', async () => {
   const f = fixture(); const store = new Store(f.config);

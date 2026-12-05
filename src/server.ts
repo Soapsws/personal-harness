@@ -44,7 +44,8 @@ type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'c
   Partial<Pick<CodexModeBackend, 'drainTelemetry' | 'interruptActiveTurns'>>;
 export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
   openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
-  mockFactory: () => AgentBackend = () => new MockBackend()) {
+  mockFactory: () => AgentBackend = () => new MockBackend(),
+  openImplementation: () => Promise<CodexModeBackend> = () => CodexModeBackend.open()) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   await app.register(websocket);
   const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
@@ -53,6 +54,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   const active = new Map<string, Promise<unknown>>();
   const activeRuns = new Map<string, Promise<unknown>>();
   const activeDiscussions = new Map<string, DiscussionBackend>();
+  const activeImplementations = new Map<string, CodexModeBackend>();
   const interruptRequests = new Set<string>();
   let shuttingDown = false;
   const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
@@ -407,14 +409,15 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       .get(task.id) as { status: string } | undefined;
     if (answer?.status !== 'answered') return reply.code(409).send({ error: 'current question must be answered' });
     let backend: CodexModeBackend;
-    try { backend = await CodexModeBackend.open(); }
+    try { backend = await openImplementation(); }
     catch (error) { return reply.code(500).send({ error: String(error) }); }
     const job = task.selectedMode === 1 ? new Mode1Controller(store, backend).resume(run.id)
       : task.selectedMode === 2 ? new Mode2Controller(store, backend).resume(run.id)
       : new Mode3Controller(store, backend).resume(run.id);
     activeRuns.set(run.id, job);
+    activeImplementations.set(run.id,backend);
     void job.catch(error => app.log.error({ error: String(error), runId: run.id }, 'resume failed'))
-      .finally(async () => { activeRuns.delete(run.id); await backend.close(); });
+      .finally(async () => { activeRuns.delete(run.id); activeImplementations.delete(run.id); await backend.close(); });
     return reply.code(202).send({ runId: run.id, active: true });
   });
   app.post('/api/runs/:id/retry', async (request, reply) => {
@@ -428,7 +431,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       .get(old.projectId, key) as { id:string } | undefined;
     if (existing) return reply.code(202).send({ runId: existing.id, active: activeRuns.has(existing.id) });
     let backend: CodexModeBackend;
-    try { backend = await CodexModeBackend.open(); }
+    try { backend = await openImplementation(); }
     catch (error) { return reply.code(500).send({ error: String(error) }); }
     const job = new Mode4Controller(store, backend, new Mode4CodexLeaves(store)).retryFrom(old.id, key);
     void job.catch(()=>{});
@@ -459,15 +462,15 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     let run: ReturnType<Store['run']>;
     try { run=store.run((request.params as any).id); }
     catch { return reply.code(404).send({error:'unknown run'}); }
-    const backend=activeDiscussions.get(run.id);
+    const backend=activeDiscussions.get(run.id) ?? activeImplementations.get(run.id);
     if (!backend?.interruptActiveTurns || !activeRuns.has(run.id) ||
-      !['RUNNING','VERIFYING'].includes(run.tasks[0]?.state))
-      return reply.code(409).send({error:'active discussion interruption unavailable for this run'});
+      !['ROUTING','READY','RUNNING','VERIFYING'].includes(run.tasks[0]?.state))
+      return reply.code(409).send({error:'active turn interruption unavailable for this run'});
     if (!interruptRequests.has(run.id)) {
       interruptRequests.add(run.id);
-      store.appendEvent(run.projectId,run.id,run.tasks[0].id,'conversation.interrupt_requested','human',{});
+      store.appendEvent(run.projectId,run.id,run.tasks[0].id,'run.interrupt_requested','human',{});
       void backend.interruptActiveTurns().catch(error =>
-        app.log.error({error:String(error),runId:run.id},'discussion interruption request failed'));
+        app.log.error({error:String(error),runId:run.id},'turn interruption request failed'));
     }
     return reply.code(202).send({runId:run.id,interruptRequested:true});
   });
@@ -495,7 +498,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }
     let backend: CodexModeBackend | undefined;
     try {
-      if (input.mode !== 'mock') backend = await CodexModeBackend.open();
+      if (input.mode !== 'mock') backend = await openImplementation();
       const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
         : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
@@ -507,9 +510,11 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
       active.set(operation, job);
       if (row) activeRuns.set(row.id, job);
+      if (row && backend && [1,2,3].includes(input.mode as number)) activeImplementations.set(row.id,backend);
       void job.catch(error => {
         app.log.error({ error: String(error), operation }, 'run failed');
-      }).finally(async () => { active.delete(operation); if (row) activeRuns.delete(row.id); await backend?.close(); });
+      }).finally(async () => { active.delete(operation); if (row) {activeRuns.delete(row.id);
+        activeImplementations.delete(row.id);interruptRequests.delete(row.id);} await backend?.close(); });
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     } catch (error) {
       await backend?.close();

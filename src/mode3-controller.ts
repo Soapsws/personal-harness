@@ -16,6 +16,7 @@ import { PlaybookService } from './learning.ts';
 import { HandoffService } from './handoff.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import { ContextRequests } from './context-requests.ts';
+import { UserInterruptionError } from './spike.ts';
 
 const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
 const now = () => new Date().toISOString();
@@ -62,7 +63,8 @@ export class Mode3Controller {
       if (status !== 'completed') throw new Error(`Mode 3 ${role} turn ${status}`);
       return { result, invocationId: id };
     } catch (error) {
-      if (!finished) { this.telemetry(projectId, runId, taskId, id, role, null); this.store.finishInvocation(id, 'failed'); }
+      if (!finished) { this.telemetry(projectId, runId, taskId, id, role, null);
+        this.store.finishInvocation(id,error instanceof UserInterruptionError?'interrupted':'failed'); }
       throw error;
     }
   }
@@ -404,6 +406,11 @@ export class Mode3Controller {
         adversaryGuidance, workerGuidance, author, artifactPath, workspacePath: workspace.path,
         context, lastReviewFindings, exploration, onStagnation });
     } catch (error) {
+      if (error instanceof UserInterruptionError) {
+        const state=this.store.task(taskId).state;
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof Mode3BudgetError || error instanceof ResourceAdmissionError)
         return this.pause(taskId, runId, 'budget_exhausted', error.message);
       const state = this.store.task(taskId).state;
@@ -503,6 +510,11 @@ export class Mode3Controller {
         workspacePath: task.workspacePath, context, lastReviewFindings: this.openReviewFindings(taskId),
         exploration, onStagnation });
     } catch (error) {
+      if (error instanceof UserInterruptionError) {
+        const state=this.store.task(taskId).state;
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof Mode3BudgetError || error instanceof ResourceAdmissionError)
         return this.pause(taskId, runId, 'budget_exhausted', error.message);
       const state = this.store.task(taskId).state;

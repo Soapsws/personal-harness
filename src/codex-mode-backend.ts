@@ -1,4 +1,4 @@
-import { AppServer } from './spike.ts';
+import { AppServer, UserInterruptionError } from './spike.ts';
 import type { ContextInput, ModeAgentBackend, WorkerInput, WorkerReport } from './mode1.ts';
 import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from './mode2.ts';
 import type { AdversarialTest, CheckpointReview, ExplorationQuestion, ExplorationResult,
@@ -151,6 +151,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   private blindTokenCursor = 0;
   private eventCursor = 0;
   private tokenCursor = 0;
+  private interruptRequested = false;
   private constructor(server: AppServer) { this.server = server; }
   static async open() {
     const server = new AppServer();
@@ -163,6 +164,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   }
   async close() { await this.blindServer?.close(); await this.server.close(); }
   async interruptActiveTurns() {
+    this.interruptRequested = true;
     await Promise.all([this.server.interruptActiveTurns(),this.blindServer?.interruptActiveTurns()]);
   }
   async recycleRole(role: 'worker', workspacePath: string, handoff: string): Promise<string> {
@@ -259,7 +261,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   }
 
   async readQuota() {
+    if (this.interruptRequested) throw new UserInterruptionError();
     const response = await this.server.request('account/rateLimits/read', { excludeResetCreditDetails: true });
+    if (this.interruptRequested) throw new UserInterruptionError();
     const raw = response?.rateLimits ?? {};
     const windows = Object.entries(raw).flatMap(([id, value]) => {
       const item = value as any;
@@ -541,12 +545,15 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   async authorTests(input: Mode3Context & { baselinePath: string; artifactPath: string; isolationProfilePath: string;
     round: number; priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null;
     playbook: import('./learning.ts').PlaybookHit[] }): Promise<AdversarialTest[]> {
+    if (this.interruptRequested) throw new UserInterruptionError();
     if (!this.blindServer) {
       this.blindServer = new AppServer('sandbox-exec', ['-f', input.isolationProfilePath, 'codex', 'app-server']);
       await this.blindServer.initialize();
+      if (this.interruptRequested) throw new UserInterruptionError();
       const thread = await this.blindServer.request('thread/start', { cwd: input.baselinePath, sandbox: 'read-only', approvalPolicy: 'never' });
       this.blindThreadId = thread.thread.id;
     }
+    if (this.interruptRequested) throw new UserInterruptionError();
     this.lastThreadId = this.blindThreadId;
     const prompt = `You are the implementation-blind adversarial test author. Your filesystem view contains only the sealed ` +
       `pre-change baseline and your own test artifact directory. Do not inspect new implementation code, diffs, logs or worker state.\n` +

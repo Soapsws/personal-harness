@@ -8,6 +8,8 @@ import { Store } from '../src/store.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildServer } from '../src/server.ts';
 import { MemoryService } from '../src/memory.ts';
+import { UserInterruptionError } from '../src/spike.ts';
+import type { CodexModeBackend } from '../src/codex-mode-backend.ts';
 
 test('loopback API authenticates, starts a mock run, and pages durable events', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-server-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -18,6 +20,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   let discussionTurns = 0;
   let pauseDiscussion = false;
   let interruptBlocked:(()=>void)|null=null;
+  let interruptImplementation:(()=>void)|null=null;
   const { app } = await buildServer(store, 'test-secret', async () => ({
     readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [{ id:'short',
       usedPercent: pauseDiscussion ? 99 : 0, resetsAt: null, durationMins: 60 }], source: 'test' }), close: async () => {},
@@ -32,7 +35,15 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     await new Promise(resolve => setTimeout(resolve, 700));
     emit('mock.completed', { status: 'completed' });
     return { status: 'completed', text: 'complete' };
-  } }));
+  } }), async()=>({
+    readQuota:async()=>({observedAt:new Date().toISOString(),source:'fixture',windows:[{id:'short',
+      usedPercent:0,resetsAt:null,durationMins:60}]}),
+    classify:async()=>await new Promise<never>((_resolve,reject)=>{
+      interruptImplementation=()=>reject(new UserInterruptionError());
+    }),
+    interruptActiveTurns:async()=>{interruptImplementation?.();interruptImplementation=null;},
+    close:async()=>{}
+  }) as unknown as CodexModeBackend);
   const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
     authorization: 'Bearer test-secret' };
   try {
@@ -124,6 +135,19 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     assert.equal((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
       .messages.filter((row:any)=>row.runId===blocking.runId && row.role==='assistant').length,0);
+    const liveTask=(await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Interrupt this fixture task',key:'interrupt-mode1',mode:1}})).json();
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('implementation classifier did not start')),3000);
+      const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${liveTask.runId}/interrupt`,headers})).statusCode,202);
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('implementation did not interrupt')),3000);
+      const check=setInterval(()=>{if(store.run(liveTask.runId).state==='INTERRUPTED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal(store.run(liveTask.runId).tasks[0].reasonCode,'user_interrupted');
     const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
     const received = new Promise<any>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('no streamed event')), 3000);

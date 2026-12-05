@@ -10,6 +10,7 @@ import { Mode1Controller } from '../src/mode1-controller.ts';
 import { MockModeBackend, defaultMode1Decision } from '../src/mode1.ts';
 import { chooseMode, validateDecision, type RoutingDecision } from '../src/router.ts';
 import { MemoryService } from '../src/memory.ts';
+import { UserInterruptionError } from '../src/spike.ts';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'harness-m3-'));
@@ -67,6 +68,35 @@ test('Mode 1 edits a worktree, records worker evidence, freezes mode, and invoke
     const repeated = await controller.run(projectId, 'Change value to new', 'mode1-key');
     assert.equal(repeated.id, run.id); assert.deepEqual(backend.roles, ['context', 'worker']);
   } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 1 marks an interrupted routing turn without accepting a candidate', async () => {
+  const f=fixture(),store=new Store(loadConfig({dataDir:f.dataDir}));
+  try{
+    class InterruptedBackend extends MockModeBackend {
+      async classify():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode1Controller(store,new InterruptedBackend(defaultMode1Decision))
+      .run(store.registerProject(f.repo),'Change value','interrupted-routing');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.equal(run.tasks[0].reasonCode,'user_interrupted');
+    assert.equal(run.tasks[0].candidateCommit,null);
+  }finally{store.close();f.cleanup();}
+});
+
+test('Mode 1 preserves an isolated workspace after worker interruption', async () => {
+  const f=fixture(),store=new Store(loadConfig({dataDir:f.dataDir}));
+  try{
+    class InterruptedBackend extends MockModeBackend {
+      async implementMode1():Promise<never>{throw new UserInterruptionError();}
+    }
+    const run=await new Mode1Controller(store,new InterruptedBackend(defaultMode1Decision))
+      .run(store.registerProject(f.repo),'Change value','interrupted-worker');
+    assert.equal(run.state,'INTERRUPTED');
+    assert.ok(run.tasks[0].workspacePath);
+    assert.equal(run.tasks[0].candidateCommit,null);
+    assert.equal((store.db.prepare("SELECT status FROM invocations WHERE role='worker'").get() as any).status,'interrupted');
+  }finally{store.close();f.cleanup();}
 });
 
 test('Mode 1 pauses before an agent turn when shared quota reserve is reached', async () => {

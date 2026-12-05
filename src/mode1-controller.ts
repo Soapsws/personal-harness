@@ -5,6 +5,7 @@ import { Store } from './store.ts';
 import { WorkspaceManager } from './workspace.ts';
 import { contextPackage, recordWorkerFeedback, workerArtifactPackage } from './context-broker.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import { UserInterruptionError } from './spike.ts';
 
 function git(path: string, ...args: string[]) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -98,8 +99,12 @@ export class Mode1Controller {
       this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode1_completed');
       return this.store.run(runId);
     } catch (error) {
-      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      if (invocationId) this.store.finishInvocation(invocationId, error instanceof UserInterruptionError?'interrupted':'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof UserInterruptionError) {
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof ResourceAdmissionError) {
         this.store.requestUser(taskId, `Mode 1 resource admission paused: ${error.message}`);
         this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
@@ -159,8 +164,12 @@ export class Mode1Controller {
       this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode1_completed');
       return this.store.run(runId);
     } catch (error) {
-      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      if (invocationId) this.store.finishInvocation(invocationId, error instanceof UserInterruptionError?'interrupted':'failed');
       const state = this.store.task(taskId).state;
+      if (error instanceof UserInterruptionError) {
+        this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return this.store.run(runId);
+      }
       if (error instanceof ResourceAdmissionError) {
         this.store.requestUser(taskId, `Mode 1 resource admission paused: ${error.message}`);
         this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');

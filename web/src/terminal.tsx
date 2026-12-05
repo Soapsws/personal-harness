@@ -410,6 +410,11 @@ function ControlsPanel() {
     `/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({key:crypto.randomUUID()})});
     set({runId:result.runId});await loadRuns(run.projectId);}catch(error){set({error:String(error)});}};
   const canCancel=!!run && ['CREATED','ROUTING','READY','AWAITING_USER'].includes(run.tasks[0]?.state);
+  const canInterrupt=!!run && ['mode1','mode2','mode3'].includes(run.tasks[0]?.phase) &&
+    ['ROUTING','READY','RUNNING','VERIFYING'].includes(run.tasks[0]?.state);
+  const interrupt=async()=>{if(!runId||!window.confirm(`Interrupt active run ${short(runId)}? Its isolated workspace will be retained for inspection.`))return;
+    try{await request(`/api/runs/${encodeURIComponent(runId)}/interrupt`,{method:'POST'});await loadRun(runId);}
+    catch(error){set({error:String(error)});}};
   const cancel=async()=>{if(!runId||!run||!window.confirm(`Cancel run ${short(runId)}?`))return;
     try{await request(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});
       await Promise.all([loadRun(runId),loadRuns(run.projectId)]);}catch(error){set({error:String(error)});}};
@@ -421,6 +426,7 @@ function ControlsPanel() {
   return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Only safe paused checkpoints can resume automatically.</p>
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
+    {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
     {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
