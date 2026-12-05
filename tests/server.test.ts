@@ -56,6 +56,10 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     const auth = await app.inject({ method: 'GET', url: '/auth?token=test-secret', headers: { host: headers.host } });
     assert.equal(auth.statusCode, 302);
     assert.match(auth.headers['set-cookie'] as string, /HttpOnly; SameSite=Strict/);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/projects', headers,
+      payload: { repoPath: 42 } })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/projects', headers,
+      payload: { repoPath: repo, unexpected: 'field' } })).statusCode, 400);
     const project = await app.inject({ method: 'POST', url: '/api/projects', headers,
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
@@ -85,6 +89,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     }));
     const conversation = (await app.inject({method:'POST',url:'/api/conversations',headers,
       payload:{projectId,title:'Fixture discussion'}})).json();
+    assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'invalid ID',messageId:'../bad'}})).statusCode,400);
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Should not launch',key:'invalid-mode',mode:9}})).statusCode,400);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM runs').get() as {n:number}).n,0);
     const message = await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Is the fixture ready?',messageId:'message-one'}});
     assert.equal(message.statusCode, 202);

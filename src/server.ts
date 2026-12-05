@@ -18,6 +18,7 @@ import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
 import { ApplyService } from './apply.ts';
 import { runJanitorTick } from './janitor-runner.ts';
 import { ConversationService } from './conversations.ts';
+import { commandSchemas } from './api-contracts.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import type { AgentBackend } from './core.ts';
 
@@ -46,7 +47,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
   mockFactory: () => AgentBackend = () => new MockBackend(),
   openImplementation: () => Promise<CodexModeBackend> = () => CodexModeBackend.open()) {
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
+  const app = Fastify({ logger: false, bodyLimit: 64 * 1024,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   await app.register(websocket);
   const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
   if (existsSync(join(dist, 'index.html')))
@@ -153,7 +155,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     reply.type('text/html').send(readFileSync(join(dist, 'index.html'))) :
     { service: 'personal-harness', status: 'ready', apiVersion: 1 });
   app.get('/api/projects', async () => store.db.prepare('SELECT id,repo_path AS repoPath,created_at AS createdAt FROM projects ORDER BY created_at DESC').all());
-  app.post('/api/projects', async (request, reply) => {
+  app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
@@ -161,7 +163,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return new ConversationService(store).list(stringField(request.query, 'projectId', 200)); }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
-  app.post('/api/conversations', async (request, reply) => {
+  app.post('/api/conversations', { schema: { body: commandSchemas.createConversation } }, async (request, reply) => {
     try { return new ConversationService(store).create(stringField(request.body, 'projectId', 200),
       (request.body as any)?.title ?? 'New conversation'); }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
@@ -170,7 +172,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return new ConversationService(store).read((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown conversation' }); }
   });
-  app.post('/api/conversations/:id/messages', async (request, reply) => {
+  app.post('/api/conversations/:id/messages', { schema: { body: commandSchemas.discuss } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     const service = new ConversationService(store);
     let conversation: ReturnType<ConversationService['read']>, message: string, messageId: string;
@@ -194,7 +196,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
     return reply.code(202).send({ runId: created.runId, messageId, active: true });
   });
-  app.post('/api/conversations/:id/messages/:messageId/resume', async (request, reply) => {
+  app.post('/api/conversations/:id/messages/:messageId/resume',
+    { schema: { body: commandSchemas.resumeDiscussion } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     const service = new ConversationService(store);
     let conversation: ReturnType<ConversationService['read']>;
@@ -293,7 +296,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return new ApplyService(store).preview((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown run or repository' }); }
   });
-  app.post('/api/runs/:id/apply', async (request, reply) => {
+  app.post('/api/runs/:id/apply', { schema: { body: commandSchemas.applyRun } }, async (request, reply) => {
     try {
       const body = request.body;
       return new ApplyService(store).apply((request.params as any).id,
@@ -392,7 +395,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         WHERE t.run_id=? ORDER BY h.rowid`).all(runId);
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
-  app.post('/api/human-requests/:id/answer', async (request, reply) => {
+  app.post('/api/human-requests/:id/answer', { schema: { body: commandSchemas.answerHuman } }, async (request, reply) => {
     try { return { taskId: store.answerUser((request.params as any).id,
       stringField(request.body, 'answer', 4000)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
@@ -421,7 +424,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       .finally(async () => { activeRuns.delete(run.id); activeImplementations.delete(run.id); await backend.close(); });
     return reply.code(202).send({ runId: run.id, active: true });
   });
-  app.post('/api/runs/:id/retry', async (request, reply) => {
+  app.post('/api/runs/:id/retry', { schema: { body: commandSchemas.retryRun } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let old: ReturnType<Store['run']>, key: string;
     try { old = store.run((request.params as any).id); key = stringField(request.body, 'key', 200); }
@@ -482,7 +485,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }
     return reply.code(202).send({runId:run.id,interruptRequested:true});
   });
-  app.post('/api/runs', async (request, reply) => {
+  app.post('/api/runs', { schema: { body: commandSchemas.startRun } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let input: StartRun;
     try {

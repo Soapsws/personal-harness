@@ -8,6 +8,7 @@
     "serve": "node --experimental-strip-types src/serve.ts",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
+    "bench:terminal": "node --experimental-strip-types scripts/bench-terminal.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
