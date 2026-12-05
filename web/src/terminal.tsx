@@ -47,6 +47,8 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   return response.json();
 };
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
+const latestConversationRunId = (conversation:Conversation|null) =>
+  conversation?.messages.slice().reverse().find(message=>message.runId)?.runId??null;
 const time = (date: string) => new Date(date).toLocaleTimeString();
 const modeName = (mode:number|null) => ({1:'DIRECT',2:'REVIEW',3:'ADVERSARIAL',4:'COMPOSITION'}[mode??0]??'MOCK');
 const modeTone = (mode:number|null) => ({1:'tone-yellow',2:'tone-blue',3:'tone-orange',4:'tone-cyan'}[mode??0]??'tone-green');
@@ -71,21 +73,23 @@ const loadRuns = async (projectId: string) => {const raw=await request<unknown>(
     throw new Error('invalid project run list');
   const runs:Run[]=raw;
   if(useView.getState().projectId===projectId){const state=useView.getState();
-    state.set({runs,...(!state.runId && runs.length?{runId:runs[0].id}:{})});}};
+    state.set({runs,...(!state.runId && !state.conversationId && runs.length?{runId:runs[0].id}:{})});}};
 const loadConversations = async (projectId:string) => {const raw=await request<unknown>(
   `/api/conversations?projectId=${encodeURIComponent(projectId)}`);
   if(!Array.isArray(raw) || !raw.every(isApiConversationSummary) ||
     raw.some(row=>row.projectId!==projectId))throw new Error('invalid project conversation list');
   const conversations:ConversationSummary[]=raw;
   if(useView.getState().projectId===projectId)useView.getState().set({conversations});};
-const loadConversation = async (id:string) => {let conversation:Conversation;
+const loadConversation = async (id:string, selectRun=false) => {let conversation:Conversation;
   try{const raw=await request<unknown>(`/api/conversations/${encodeURIComponent(id)}`);
     if(!isApiConversation(raw))throw new Error('invalid conversation response');conversation=raw;}
   catch(error){if(String(error).includes('404') && useView.getState().conversationId===id){
     useView.getState().set({conversationId:null,conversation:null});return;}throw error;}
   const state=useView.getState();if(state.conversationId===id){
     if(conversation.projectId!==state.projectId)state.set({conversationId:null,conversation:null});
-    else state.set({conversation});}};
+    else state.set({conversation,...(selectRun?{
+      runId:latestConversationRunId(conversation)
+    }: {})});}};
 const loadRun = async (runId: string) => {let run:Run;
   try{const raw=await request<unknown>(`/api/runs/${encodeURIComponent(runId)}`);
     if(!isApiRun(raw))throw new Error('invalid run response');run=raw;}
@@ -158,7 +162,7 @@ function useConnection() {
     void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
       .catch(error => {if(useView.getState().runId===runId)useView.getState().set({ error: String(error) });});
   } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
-  useEffect(()=>{if(conversationId) void loadConversation(conversationId).catch(error=>{
+  useEffect(()=>{if(conversationId) void loadConversation(conversationId,true).catch(error=>{
     if(useView.getState().conversationId===conversationId)useView.getState().set({error:String(error)});});
     else useView.getState().set({conversation:null});},[conversationId]);
 }
@@ -178,14 +182,17 @@ function ProjectPanel() {
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
   return <div className="panel pad"><div className="inline"><input aria-label="Repository path" placeholder="Repository path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
     {projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
-      onClick={() => set({ projectId: project.id, runId: null, conversationId:null })}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
+      onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
     <div className="section-label">CONVERSATIONS <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
     {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
-      onClick={()=>set({conversationId:item.id,runId:null})}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
-    <div className="section-label">RUNS</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
+      onClick={()=>{if(conversationId===item.id){
+        const linked=latestConversationRunId(useView.getState().conversation);
+        if(linked)set({runId:linked});
+      }else set({conversationId:item.id,runId:null});}}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
+    <div className="section-label">RUNS {runs.length}</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
       onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code>
       <em className={`protocol mode-label ${modeTone(run.tasks[0]?.selectedMode??null)}`}>{modeName(run.tasks[0]?.selectedMode??null)}</em></span>
-      <small>{run.originalRequest}</small></button>)}
+      <small>{run.tasks.length} {run.tasks.length===1?'task':'tasks'} · {run.originalRequest}</small></button>)}
   </div>;
 }
 
@@ -648,7 +655,8 @@ export function App() {
     <button className="subtle" aria-label="Reset panel layout" onClick={reset}>Reset</button></header>
     {new URLSearchParams(location.search).get('bench')==='1' && <Suspense fallback={null}><UiDiagnostics/></Suspense>}
     <nav className="toolbar" aria-label="Panels">{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
-      className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
+      className={activePanelId===id?'active':visible.includes(id)?'open':''} aria-label={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`}
+      title={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
     <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main></div>;
 }

@@ -46,7 +46,8 @@ code, time { font-size: 11px; }
   letter-spacing: .03em; text-transform: uppercase; border: 0; border-bottom: 1px solid transparent;
 }
 .toolbar button:hover { color: #ffe0a0; }
-.toolbar button.selected { color: var(--accent); background: transparent; border: 0; border-bottom: 1px solid var(--accent); }
+.toolbar button.open { color: #aaa9a3; }
+.toolbar button.active { color: var(--accent); background: transparent; border: 0; border-bottom: 1px solid var(--accent); }
 .section-label {
   margin: 9px 0 4px; color: #e7aa4b;
   font: 600 10px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
