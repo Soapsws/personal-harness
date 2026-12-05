@@ -11,6 +11,7 @@
     "bench:terminal": "node --experimental-strip-types scripts/bench-terminal.ts",
     "serve:mock-fixture": "node --experimental-strip-types scripts/serve-mock-fixture.ts",
     "mcp:adapter": "node --experimental-strip-types src/mcp-adapter.ts",
+    "eval:fixture": "node --experimental-strip-types scripts/create-eval-fixture.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },

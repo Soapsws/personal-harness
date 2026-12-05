@@ -1,26 +1,48 @@
 # personal-harness
 
-An adaptive local Codex harness under construction. The authoritative design is [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md).
+A local adaptive Codex supervisor with four execution modes, durable evidence, a standalone terminal, and an optional stdio MCP adapter. The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
 
-Milestone 1 is an App Server integration spike. Run `pnpm spike probe` to inspect the local protocol and `pnpm spike smoke` for a bounded live exercise. Live execution uses the signed-in Codex CLI account and may consume plan quota. Results and disposable workspaces stay in `.local/`.
+## Install and check
 
-Milestone 2 adds a headless, mock-backed runtime. It does not execute user work with Codex yet. For a clean Git repository:
+Use Node.js 24 or later, pnpm, Git, and a signed-in Codex CLI account for live runs. Mock checks do not call a model. Mode 3's blind adversary currently requires macOS `sandbox-exec`; its canary fails closed if isolation cannot be established.
 
 ```sh
-pnpm harness init --repo /absolute/path/to/repo --data-dir /absolute/path/to/data
-pnpm harness mock-run --repo /absolute/path/to/repo --prompt-file /absolute/path/to/task.txt --key unique-request-key --data-dir /absolute/path/to/data
-pnpm harness status --run RUN_ID --data-dir /absolute/path/to/data
-pnpm harness events --project PROJECT_ID --data-dir /absolute/path/to/data
-pnpm test
+pnpm install --frozen-lockfile
 pnpm typecheck
+pnpm test
+pnpm web:build
 ```
 
-The default data directory is `~/.local/share/personal-harness`, outside the project repository. The mock run creates a Git worktree there and leaves the primary checkout alone. Use a new `--key` for a new request; repeating a key returns the recorded run without replaying it. The `artifact` CLI command can publish immutable reference content, and `status`/`events` read persisted state.
+The suite uses temporary Git repositories and mock backends. A live run consumes account quota. No code is applied to a primary checkout without a separate confirmed apply action.
 
-Milestone 3 adds routing and Mode 1. `pnpm harness mode1-demo` runs a fixed mock edit; `pnpm harness mode1-run --live` uses the signed-in Codex App Server account for a real implementation request. Both take `--repo`, `--prompt-file`, `--key` and optional `--data-dir`; `--mode 1` is an explicit pre-execution owner override. A real run can consume Codex plan quota. The live path declines approval requests, makes a candidate commit in its isolated worktree and leaves the primary checkout unchanged.
+## Standalone terminal
 
-Milestone 4 adds Mode 2. `pnpm harness mode2-demo` runs a fixed reject/repair/approve mock cycle; `pnpm harness mode2-run --live` invokes a separate independent reviewer on a committed candidate snapshot. The same options apply, with optional `--mode 2` override. The task is accepted only when the current candidate has worker checks, reviewer approval and no open findings.
+Build the web client, then start the single local supervisor:
 
-Milestone 5 adds Mode 3. `pnpm harness mode3-run --live` starts worker-led exploration, checkpoint implementation and independent review, plus a baseline-blind adversarial tester. It requires macOS `sandbox-exec` read isolation and pauses if the canary fails. The same repo/prompt/key/data options apply, with optional `--mode 3`; `--energy-initial` and `--max-rounds` are experimental fixture controls. The final candidate needs current unit and system passes, no open defects and an exhausted energy ledger. See [docs/M5_MODE3.md](docs/M5_MODE3.md). Mode 4 remains future work.
+```sh
+pnpm web:build
+pnpm serve --data-dir .local/service --port 8787
+```
 
-See [docs/PROGRESS.md](docs/PROGRESS.md) for the validated checkpoint and next action.
+Open the one-time loopback URL printed by the service. Register a clean Git repository path, create or choose a conversation, and select an explicit mode before `Run task`. `Ask (live)` is a separate read-only discussion action. `Mock demonstration` uses fixture responses and is labeled in the UI. The service binds `127.0.0.1`, requires a per-process token, and keeps work running if a browser panel closes. A restart preserves durable data but interrupts unfinished work for recovery. The default data directory, when `--data-dir` is omitted, is `~/.local/share/personal-harness`.
+
+Accepted candidate commits stay in isolated worktrees. The terminal's apply preview checks the primary checkout and asks for a separate confirmation before fast-forwarding it. A proposed scope change creates a linked follow-up draft; it does not rewrite an active request.
+
+## CLI and optional MCP
+
+The headless CLI remains available. For a controlled mock run:
+
+```sh
+pnpm harness init --repo /absolute/path/to/clean-repo --data-dir .local/cli
+pnpm harness mock-run --repo /absolute/path/to/clean-repo --prompt-file /absolute/path/to/task.txt --key unique-key --data-dir .local/cli
+pnpm harness status --run RUN_ID --data-dir .local/cli
+pnpm harness events --project PROJECT_ID --data-dir .local/cli
+```
+
+CLI live commands include `mode1-run`, `mode2-run`, `mode3-run` and `mode4-run` with `--live`; use `pnpm harness` for exact options. One supervisor owns a data directory at a time. The optional [MCP adapter](docs/M9_WORKING.md) connects to the already running terminal service; it never starts another scheduler. It is not yet installed or verified in Desktop.
+
+## Evaluation fixture and limits
+
+`pnpm eval:fixture --out .local/eval-ledger` creates a clean Git example from [examples/ledger](examples/ledger) and prints the commit and tree hash. Its public tests are infrastructure checks, not held-out task scoring. The [evaluation protocol](docs/M10_EVAL_PLAN.md) specifies matched baselines, independent ground truth, feature isolation and contamination reporting. Scored live comparisons have not run.
+
+See [Milestone 8 evidence](docs/M8_WORKING.md) for terminal/browser validation and measured synthetic throughput. A combined terminal-to-live-implementation smoke, browser process CPU/total memory, actual Desktop MCP invocation, and live quality comparisons remain unverified. No external notification channel is configured.
