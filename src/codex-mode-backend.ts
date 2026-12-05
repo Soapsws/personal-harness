@@ -167,6 +167,21 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     return finalJson(turn.messages);
   }
 
+  async readQuota() {
+    const response = await this.server.request('account/rateLimits/read', { excludeResetCreditDetails: true });
+    const raw = response?.rateLimits ?? {};
+    const windows = Object.entries(raw).flatMap(([id, value]) => {
+      const item = value as any;
+      if (!item || typeof item.usedPercent !== 'number' || !Number.isFinite(item.usedPercent)) return [];
+      const reset = item.resetsAt;
+      const resetsAt = typeof reset === 'number' ? new Date(reset > 1e12 ? reset : reset * 1000).toISOString() :
+        typeof reset === 'string' && Number.isFinite(Date.parse(reset)) ? reset : null;
+      return [{ id, usedPercent: item.usedPercent, resetsAt,
+        durationMins: typeof item.windowDurationMins === 'number' ? item.windowDurationMins : null }];
+    });
+    return { observedAt: new Date().toISOString(), windows, source: 'app-server' };
+  }
+
   private async assessMode4Followup(kind: 'sweep' | 'repair', input: { node: { key: string; scope: string };
     request: { reason: string; request: string; scope: string }; remainingNodes: number; projectPath: string }) {
     const thread = await this.server.request('thread/start', { cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never' });

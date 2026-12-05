@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 6) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 11) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -162,6 +162,101 @@ export class Store {
       );
       PRAGMA user_version = 6;
     `);
+    if (version < 7) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS artifact_metadata (
+        artifact_id TEXT NOT NULL, version INTEGER NOT NULL, origin_kind TEXT NOT NULL,
+        origin_source TEXT NOT NULL, origin_task_id TEXT, tags_json TEXT NOT NULL,
+        dependencies_json TEXT NOT NULL, baseline_commit TEXT, visibility TEXT NOT NULL,
+        usage_count INTEGER NOT NULL DEFAULT 0, last_access_at TEXT, created_at TEXT NOT NULL,
+        PRIMARY KEY(artifact_id,version), FOREIGN KEY(artifact_id,version) REFERENCES artifact_versions(artifact_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS artifact_pins (
+        task_id TEXT NOT NULL REFERENCES tasks(id), role TEXT NOT NULL,
+        artifact_id TEXT NOT NULL, version INTEGER NOT NULL, query_id TEXT,
+        pinned_at TEXT NOT NULL, PRIMARY KEY(task_id,role,artifact_id,version),
+        FOREIGN KEY(artifact_id,version) REFERENCES artifact_versions(artifact_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS artifact_queries (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), role TEXT NOT NULL,
+        query TEXT NOT NULL, policy_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS context_results (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), request_hash TEXT NOT NULL,
+        query TEXT NOT NULL, scope_json TEXT NOT NULL, status TEXT NOT NULL,
+        result_json TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE(task_id,request_hash)
+      );
+      CREATE TABLE IF NOT EXISTS human_answers (
+        request_id TEXT PRIMARY KEY REFERENCES human_requests(id), answer TEXT NOT NULL,
+        answered_at TEXT NOT NULL
+      );
+      PRAGMA user_version = 7;
+    `);
+    if (version < 8) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS artifact_trails (
+        project_id TEXT NOT NULL REFERENCES projects(id), from_id TEXT NOT NULL, from_version INTEGER NOT NULL,
+        to_id TEXT NOT NULL, to_version INTEGER NOT NULL, weight REAL NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(project_id,from_id,from_version,to_id,to_version)
+      );
+      CREATE TABLE IF NOT EXISTS artifact_trail_events (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+        from_id TEXT NOT NULL, from_version INTEGER NOT NULL, to_id TEXT NOT NULL, to_version INTEGER NOT NULL,
+        delta REAL NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS artifact_feedback (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+        role TEXT NOT NULL, query_terms_json TEXT NOT NULL, artifact_id TEXT NOT NULL, version INTEGER NOT NULL,
+        rating INTEGER NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS artifact_feedback_once ON artifact_feedback
+        (task_id,role,query_terms_json,artifact_id,version);
+      CREATE UNIQUE INDEX IF NOT EXISTS artifact_trail_once ON artifact_trail_events
+        (task_id,from_id,from_version,to_id,to_version);
+      PRAGMA user_version = 8;
+    `);
+    if (version < 9) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS experience_entries (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id),
+        namespace TEXT NOT NULL, terms_json TEXT NOT NULL, mode INTEGER, outcome TEXT NOT NULL,
+        reason_code TEXT, candidate_commit TEXT, feature_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS experience_scope ON experience_entries(project_id,namespace,created_at);
+      CREATE TABLE IF NOT EXISTS playbook_entries (
+        id TEXT NOT NULL, version INTEGER NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
+        namespace TEXT NOT NULL, source_task_id TEXT NOT NULL REFERENCES tasks(id), title TEXT NOT NULL,
+        applicability TEXT NOT NULL, invariant TEXT NOT NULL, strategy TEXT NOT NULL,
+        prerequisites TEXT NOT NULL, tags_json TEXT NOT NULL, evidence_json TEXT NOT NULL,
+        status TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+        PRIMARY KEY(id,version)
+      );
+      CREATE INDEX IF NOT EXISTS playbook_scope ON playbook_entries(project_id,namespace,status);
+      PRAGMA user_version = 9;
+    `);
+    if (version < 10) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS maintenance_batches (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), namespace TEXT NOT NULL,
+        input_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, completed_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS maintenance_actions (
+        id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES maintenance_batches(id),
+        resource_kind TEXT NOT NULL, resource_id TEXT NOT NULL, expected_version INTEGER NOT NULL,
+        action TEXT NOT NULL, status TEXT NOT NULL, result_version INTEGER, evidence_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS experience_summaries (
+        id TEXT NOT NULL, version INTEGER NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
+        namespace TEXT NOT NULL, summary TEXT NOT NULL, source_ids_json TEXT NOT NULL,
+        status TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(id,version)
+      );
+      PRAGMA user_version = 10;
+    `);
+    if (version < 11) {
+      const columns = new Set((this.db.prepare('PRAGMA table_info(human_requests)').all() as Array<{ name: string }>)
+        .map(column => column.name));
+      if (!columns.has('resume_state')) this.db.exec('ALTER TABLE human_requests ADD COLUMN resume_state TEXT');
+      if (!columns.has('options_json')) this.db.exec('ALTER TABLE human_requests ADD COLUMN options_json TEXT');
+      if (!columns.has('recommendation')) this.db.exec('ALTER TABLE human_requests ADD COLUMN recommendation TEXT');
+      this.db.exec('PRAGMA user_version = 11');
+    }
   }
 
   transaction<T>(fn: () => T): T {
@@ -315,10 +410,43 @@ export class Store {
   recordResourceSample(runId: string, sample: Record<string, unknown>) {
     this.db.prepare('INSERT INTO resource_samples VALUES (?, ?, ?, ?)').run(newId(), runId, now(), json(sample));
   }
-  requestUser(taskId: string, question: string) {
+  requestUser(taskId: string, question: string,
+    options: { choices: string[]; recommendation: string } = { choices: [], recommendation: '' }) {
+    if (!question.trim() || !Array.isArray(options.choices) || options.choices.some(c => !c.trim()))
+      throw new Error('invalid human request');
     const id = newId();
-    this.db.prepare('INSERT INTO human_requests (id, task_id, status, question) VALUES (?, ?, ?, ?)').run(id, taskId, 'pending', question);
+    const task = this.task(taskId);
+    this.db.prepare(`INSERT INTO human_requests
+      (id, task_id, status, question, resume_state, options_json, recommendation) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, taskId, 'pending', question, task.state, json(options.choices), options.recommendation);
     return id;
+  }
+  answerUser(requestId: string, answer: string) {
+    if (!answer.trim()) throw new Error('answer cannot be empty');
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM human_requests WHERE id=?').get(requestId) as any;
+      if (!row) throw new Error('unknown human request');
+      if (row.status === 'answered') {
+        if (row.answer !== answer) throw new Error('human request already answered differently');
+        return row.task_id as string;
+      }
+      if (row.status !== 'pending') throw new Error('human request is closed');
+      this.db.prepare("UPDATE human_requests SET status='answered',answer=? WHERE id=?").run(answer, requestId);
+      this.db.prepare('INSERT INTO human_answers VALUES (?,?,?)').run(requestId, answer, now());
+      const task = this.task(row.task_id), run = this.run(task.runId);
+      this.appendEvent(run.projectId, run.id, task.id, 'human.answered', 'human', { requestId });
+      return task.id;
+    });
+  }
+  resumeReadyTask(taskId: string) {
+    const row = this.db.prepare(`SELECT * FROM human_requests WHERE task_id=? AND status='answered'
+      ORDER BY rowid DESC LIMIT 1`).get(taskId) as any;
+    const task = this.task(taskId);
+    if (!row || task.state !== 'AWAITING_USER' || row.resume_state !== 'READY')
+      throw new Error('task requires workflow-specific resume at a safe checkpoint');
+    if (this.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(taskId))
+      throw new Error('active invocation prevents resume');
+    return this.transition(taskId, 'AWAITING_USER', 'READY');
   }
 
   setWorkspace(taskId: string, path: string) {

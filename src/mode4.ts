@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { chooseMode, validateDecision, type Mode, type RoutingDecision } from './router.ts';
 import type { ContextInput } from './mode1.ts';
 import { Store } from './store.ts';
+import { ResourceService, type QuotaSample } from './resources.ts';
 
 export type Mode4Node = { key: string; request: string; scope: string; kind: 'work' | 'integration' | 'sweep';
   dependencies: string[]; required: boolean; sweepFor?: string };
@@ -15,6 +16,7 @@ export type LeafResult = { runId: string; state: 'SATISFIED' | 'FAILED' | 'AWAIT
 export interface Mode4ContextBackend {
   classify(input: ContextInput): Promise<unknown>;
   decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number }): Promise<unknown>;
+  readQuota?(): Promise<QuotaSample | null>;
   assessSweep?(input: { node: Mode4Node; request: SweepRequest; remainingNodes: number; projectPath: string }): Promise<
     { action: 'sweep'; request: string; scope: string } | { action: 'pause'; reason: string }>;
   assessRepair?(input: { node: Mode4Node; request: RepairRequest; remainingNodes: number; projectPath: string }): Promise<
@@ -290,6 +292,16 @@ export class Mode4Controller {
       this.persistGraph(runId, plan, depth, baseCommit);
       this.store.transition(taskId, 'READY', 'RUNNING', 'started');
       while (true) {
+        if (this.backend.readQuota) {
+          try {
+            const sample = await this.backend.readQuota();
+            if (sample) new ResourceService(this.store).recordQuota(runId, sample);
+          } catch (error) {
+            this.store.appendEvent(projectId, runId, taskId, 'resource.sample_failed', 'engine', { error: String(error) });
+          }
+        }
+        const admission = new ResourceService(this.store).admit(runId);
+        if (!admission.allow) throw new Error(admission.reason);
         const nodes = this.nodes(runId);
         if (nodes.some(n => n.required && ['FAILED', 'AWAITING_USER'].includes(n.state)))
           throw new Error('required Mode 4 child failed or paused');
@@ -300,7 +312,7 @@ export class Mode4Controller {
           return dep.state === 'SATISFIED' && (!dep.provisional || n.sweepFor === dep.key);
         }));
         if (!ready.length) throw new Error('Mode 4 graph has blocked dependencies');
-        const batch = ready.slice(0, this.store.config.maxConcurrentTurns);
+        const batch = ready.slice(0, admission.maxConcurrency);
         const outcomes = await Promise.allSettled(batch.map(n => this.executeNode(projectId, runId, taskId, n, baseCommit, depth, budget)));
         const failure = outcomes.find(o => o.status === 'rejected');
         if (failure?.status === 'rejected') throw failure.reason;
