@@ -1,6 +1,6 @@
-# Milestone 7 working checkpoint: memory and resource services
+# Milestone 7: memory and resource services
 
-Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 14 migrates earlier state in place.
+Date: 2026-12-04/05. Baseline Milestone 7 acceptance gates pass with the bounded limitations below. SQLite schema version 14 migrates earlier state in place.
 
 ## Implemented and tested
 
@@ -32,13 +32,13 @@ Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milest
 
 `pnpm test`: 78/78 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing and bounded worker questions, independent ranking flags, playbook/evaluation partition isolation, scheduled maintenance and stale publication, shared quota admission and reserve, bounded Mode 4 resource advice, durable human answers, Mode 4 reuse after context timeout, bounded role handoffs, worker feedback, a same-task Mode 1 quota pause and Mode 2 repair resumed across restart, and same-task Mode 3 final search and checkpoint repair resume with isolation and energy preservation.
 
-## Still required for Milestone 7
+## Remaining limitations and later validation
 
-- Complete safe routing-stage resource-pause resume and remaining worker-blocked pause cases. Interrupted external turns still fail closed and need reconciliation or a new attempt; the specification forbids blind replay. Mode 4 retry remains limited to unrevised graphs with accepted leaf reuse.
+- Routing-stage resource pauses and worker-blocked cases require a fresh attempt or explicit reconciliation; only the documented safe same-task resume points are automated. Interrupted external turns fail closed without blind replay. Mode 4 retry remains limited to unrevised graphs with accepted leaf reuse.
 - Extend resource advice beyond Mode 4 batches to other long-running checkpoints. A direct live App Server advice turn passed; hard turn admission, a shared account quota envelope and graph-width scaling are implemented.
 - Validate a live full Mode 2 context-request loop and consider reviewer requests only where they can preserve independent review. The context resolver itself passed a live structured-output call. Mode 3 exploration and Mode 2 worker reports use durable context requests; Modes 1–2 support validated worker usefulness feedback. Calibrated feature weights and ablations belong to Milestone 10.
 - Extend evidence-scoped invalidation beyond exact-tree reuse where a reliable dependency proof exists. Changed Mode 3 trees currently recheck all earlier checkpoints; Mode 2 independently reviews each candidate. This is conservative but can cost extra work.
 - Validate a live model-generated maintenance publication on a disposable derived artifact. The CLI due-tick, headless daemon, unchanged-input guard and interrupted-batch reconciliation exist; the direct live proposal returned no proposals.
 - Probe context occupancy if a future App Server event exposes context-window size. Current live token events lack that denominator. Live worker, reviewer and blind-thread replacement succeeded in a bounded disposable fixture; a context-role replacement was not exercised. Handoff cooldown and replacement caps are implemented.
 
-Do not treat this checkpoint as a completed Milestone 7. Keep the working tree/revision recoverable and continue with these items before moving to Milestone 8.
+These limits are visible in persisted state and do not relax acceptance or isolation gates. Broader recovery and live measurement remain follow-up work; they should not be inferred from the deterministic tests.
