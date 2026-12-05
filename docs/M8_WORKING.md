@@ -19,6 +19,7 @@ Date: 2026-12-05. **Milestone 8 is not complete.** This is the first tested vert
 - A quota-paused discussion displays its actual pending question and can resume on the same task after a user answer. A mock service test drives reserve pause, answer, resumed read-only turn and one durable assistant reply. Idle/paused runs can be explicitly cancelled; the service rejects cancellation while a run is active. Run responses now include the stored task parent ID for graph hierarchy.
 - The memory panel now searches database-backed artifact titles/summaries, experience summaries, playbook titles/strategies and maintenance records. Artifact rows expose provenance and usage; selecting one shows its version history and dependencies. Search treats `%` and `_` as literal characters, with capped results. The UI discards stale responses when the project or query changes.
 - Graph nodes now open a bounded detail card with task scope, dependencies, selected mode and candidate commit where recorded. Mode 4 nodes link to their child runs; child run inspection identifies the parent node and offers a return link. Browser validation on the disposable fixture confirmed node selection and details for a mock run. This does not yet validate navigation on a live Mode 4 graph.
+- The virtualized event stream now opens an accessible detail pane with exact timestamp, run/task IDs and formatted structured payload when a row is selected. The panel still holds only its bounded recent cache; older history remains available from the API.
 
 ## Checks
 

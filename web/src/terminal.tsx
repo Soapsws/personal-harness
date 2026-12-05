@@ -223,16 +223,23 @@ function GraphPanel() {
 function EventPanel() {
   const events = useView(v => v.events), runId = useView(v => v.runId);
   const [filter, setFilter] = useState('');
+  const [selectedId,setSelectedId]=useState<string|null>(null);
   const rows = useMemo(() => events.filter(e => (!runId || e.runId===runId) &&
     (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))), [events,runId,filter]);
+  const selected=rows.find(event=>event.id===selectedId);
   const parent = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 32,
     overscan: 10 });
   return <div className="panel events"><div className="filter"><input aria-label="Filter events" placeholder="Filter events" value={filter}
     onChange={e=>setFilter(e.target.value)}/><span>{rows.length} recent</span></div><div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
-      {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <div key={event.id} className="event-row" style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
-        title={JSON.stringify(event.payload,null,2)}><code>{event.sequence}</code><time>{time(event.at)}</time><span>{event.type}</span><small>{event.source}</small></div>; })}
-    </div></div></div>;
+      {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <button key={event.id}
+        className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
+        onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time><span>{event.type}</span><small>{event.source}</small></button>; })}
+    </div></div>{selected && <div className="event-detail"><div><strong>{selected.type}</strong><button className="subtle"
+      aria-label="Close event detail" onClick={()=>setSelectedId(null)}>×</button></div>
+      <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {selected.source}</small>
+      <small>Run {short(selected.runId)} · Task {short(selected.taskId)}</small>
+      <pre>{JSON.stringify(selected.payload,null,2)}</pre></div>}</div>;
 }
 
 function InspectorPanel() {
