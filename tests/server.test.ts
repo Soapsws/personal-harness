@@ -161,6 +161,9 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       const timeout=setTimeout(()=>reject(new Error('implementation classifier did not start')),3000);
       const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${liveTask.runId}/interrupt`,headers,
+      payload:{unexpected:true}})).statusCode,400);
+    assert.equal(store.run(liveTask.runId).tasks[0].state,'ROUTING');
     assert.equal((await app.inject({method:'POST',url:`/api/runs/${liveTask.runId}/interrupt`,headers})).statusCode,202);
     await new Promise<void>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(new Error('implementation did not interrupt')),3000);
@@ -228,6 +231,9 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     socket.terminate();
     assert.notEqual(store.run(runId).state, 'SATISFIED');
     const idle=store.createRun(projectId,'Idle task','idle-task');
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${idle.runId}/cancel`,headers,
+      payload:{unexpected:true}})).statusCode,400);
+    assert.equal(store.run(idle.runId).tasks[0].state,'CREATED');
     assert.equal((await app.inject({method:'POST',url:`/api/runs/${idle.runId}/cancel`,headers})).json().state,'CANCELLED');
     assert.equal(store.run(idle.runId).state,'CANCELLED');
     await new Promise<void>((resolve, reject) => {
@@ -247,6 +253,8 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/resume`, headers })).statusCode, 409);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/resume`, headers,
+      payload:{unexpected:true} })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: `/api/runs/${runId}/retry`, headers,
       payload:{key:'retry-one'} })).statusCode, 409);
     store.db.prepare(`INSERT INTO thread_handoffs

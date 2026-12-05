@@ -145,6 +145,9 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     if (!authenticated(request)) return reply.code(401).send({ error: 'unauthorized' });
     if (request.method !== 'GET' && !origin) return reply.code(403).send({ error: 'origin required' });
   });
+  const requireEmptyBody = async (request: { body: unknown }, reply: { code: (status: number) => { send: (value: unknown) => unknown } }) => {
+    if (request.body !== undefined) return reply.code(400).send({ error: 'request body is not supported' });
+  };
   app.get('/auth', async (request, reply) => {
     const token = (request.query as any)?.token;
     if (typeof token !== 'string' || !safeEqual(token, accessToken))
@@ -437,7 +440,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       stringField(request.body, 'answer', 4000)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
-  app.post('/api/runs/:id/resume', async (request, reply) => {
+  app.post('/api/runs/:id/resume', { preHandler: requireEmptyBody }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let run: ReturnType<Store['run']>;
     try { run = store.run((request.params as any).id); }
@@ -493,7 +496,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         activeMode4Leaves.delete(row.id);interruptRequests.delete(row.id);await backend.close(); });
     return reply.code(202).send({ runId: row.id, active: true });
   });
-  app.post('/api/runs/:id/cancel', async (request, reply) => {
+  app.post('/api/runs/:id/cancel', { preHandler: requireEmptyBody }, async (request, reply) => {
     let run: ReturnType<Store['run']>;
     try { run = store.run((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown run' }); }
@@ -503,7 +506,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     store.transition(task.id, task.state, 'CANCELLED', 'user_cancelled');
     return { runId: run.id, state: 'CANCELLED' };
   });
-  app.post('/api/runs/:id/interrupt', async (request, reply) => {
+  app.post('/api/runs/:id/interrupt', { preHandler: requireEmptyBody }, async (request, reply) => {
     let run: ReturnType<Store['run']>;
     try { run=store.run((request.params as any).id); }
     catch { return reply.code(404).send({error:'unknown run'}); }
