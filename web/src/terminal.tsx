@@ -15,7 +15,9 @@ type Conversation = {id:string;projectId:string;title:string;createdAt:string;up
 type Event = { id: string; sequence: number; at: string; projectId: string; runId: string | null;
   taskId: string | null; type: string; source: string; payload: Record<string, unknown> };
 type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
-  graph: Array<{nodeKey:string;kind:string;state:string;dependenciesJson:string;selectedMode:number|null;childRunId:string|null}>;
+  parentGraphNode:{parentRunId:string;nodeKey:string}|null;
+  graph: Array<{nodeKey:string;request:string;scope:string;kind:string;state:string;required:number;
+    dependenciesJson:string;selectedMode:number|null;childRunId:string|null;candidateCommit:string|null}>;
   invocations: Array<{id:string;taskId:string;role:string;sessionId:string|null;status:string;startedAt:string;completedAt:string|null}>;
   checkpoints: Array<{id:string;taskId:string;phase:string;createdAt:string}>;
   findings: Array<{id:string;taskId:string;status:string;evidenceJson:string}>;
@@ -196,10 +198,26 @@ function ConversationPanel() {
 }
 
 function GraphPanel() {
-  const run = useView(v => v.run), inspection = useView(v=>v.inspection);
-  return <div className="panel graph"><Suspense fallback={<div className="empty">Loading graph…</div>}>
-    <GraphCanvas tasks={(run?.tasks ?? []).map(task=>({...task,parentId:task.parentId??null}))} graph={inspection?.graph ?? []}/>
-  </Suspense></div>;
+  const run = useView(v => v.run), inspection = useView(v=>v.inspection),set=useView(v=>v.set);
+  const [selectedKey,setSelectedKey]=useState<string|null>(null);
+  useEffect(()=>setSelectedKey(null),[run?.id]);
+  const node=inspection?.graph.find(item=>item.nodeKey===selectedKey);
+  const task=run?.tasks.find(item=>item.id===selectedKey);
+  const dependencies=node ? JSON.parse(node.dependenciesJson) as string[] : [];
+  return <div className="panel graph-panel"><div className="graph"><Suspense fallback={<div className="empty">Loading graph…</div>}>
+    <GraphCanvas tasks={(run?.tasks ?? []).map(item=>({...item,parentId:item.parentId??null}))}
+      graph={inspection?.graph ?? []} selectedKey={selectedKey} onSelect={setSelectedKey}/>
+  </Suspense></div>{inspection?.parentGraphNode && <button className="graph-parent"
+    onClick={()=>set({runId:inspection.parentGraphNode!.parentRunId})}>← Parent {inspection.parentGraphNode.nodeKey}</button>}
+  {(node||task) && <div className="graph-detail"><button className="subtle close" aria-label="Clear graph selection"
+    onClick={()=>setSelectedKey(null)}>×</button><h2>{node?.nodeKey ?? task?.phase}</h2>
+    <div><b className="state">{node?.state ?? task?.state}</b> · {node?.kind ?? task?.phase}</div>
+    {node && <><p>{node.request}</p><small>Scope: {node.scope}</small><small>Dependencies: {dependencies.length?dependencies.join(', '):'none'}</small>
+      <small>Mode: {node.selectedMode ?? 'not selected'} · {node.required?'required':'optional'}</small>
+      {node.candidateCommit && <small>Candidate: {short(node.candidateCommit)}</small>}
+      {node.childRunId && <button onClick={()=>set({runId:node.childRunId})}>Open child run →</button>}</>}
+    {task?.candidateCommit && <small>Candidate: {short(task.candidateCommit)}</small>}
+  </div>}</div>;
 }
 
 function EventPanel() {

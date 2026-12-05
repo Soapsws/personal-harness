@@ -236,6 +236,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     const taskRows = (query: string) => ids.flatMap(id => store.db.prepare(query).all(id));
     return {
       tasks,
+      parentGraphNode: store.db.prepare(`SELECT parent_run_id AS parentRunId,node_key AS nodeKey
+        FROM mode4_nodes WHERE child_run_id=? LIMIT 1`).get(runId) ?? null,
       graph: store.db.prepare(`SELECT node_key AS nodeKey,request,scope,kind,required,dependencies_json AS dependenciesJson,
         state,selected_mode AS selectedMode,child_run_id AS childRunId,candidate_commit AS candidateCommit
         FROM mode4_nodes WHERE parent_run_id=? ORDER BY rowid`).all(runId),
