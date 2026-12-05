@@ -62,6 +62,61 @@ test('Mode 2 pauses before context when quota reserve is reached', async () => {
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 2 resolves a worker context request once and resumes before committing', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    class ContextBackend extends MockMode2Backend {
+      asked = false; resolved = 0;
+      override async implementMode2(input: Parameters<MockMode2Backend['implementMode2']>[0]) {
+        if (!this.asked) {
+          this.asked = true; this.roles.push('worker');
+          return { turnStatus: 'completed' as const, complete: false, satisfactory: false,
+            summary: 'need baseline contract', checks: [], blocker: 'missing context', approach: 'ask context',
+            contextRequests: ['What value is required?'] };
+        }
+        assert.ok(input.continuationGuidance?.includes('new value'));
+        return super.implementMode2(input);
+      }
+      async resolveContext() {
+        this.roles.push('context-answer'); this.resolved++;
+        return { status: 'available' as const, answer: 'Use new value', provenance: ['README.md'] };
+      }
+    }
+    const backend = new ContextBackend([{ content: 'new\n' }], [input => review(input, true)]);
+    const run = await new Mode2Controller(store, backend).run(store.registerProject(f.repo), 'Set value to new', 'context');
+    assert.equal(run.tasks[0].state, 'SATISFIED');
+    assert.equal(backend.resolved, 1);
+    assert.deepEqual(backend.roles, ['context', 'worker', 'context-answer', 'worker', 'reviewer']);
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM context_results WHERE task_id=? AND status='available'")
+      .get(run.tasks[0].id) as any).n, 1);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 2 repeated identical context requests reuse the result and pause without an unbounded loop', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    class RepeatingBackend extends MockMode2Backend {
+      resolved = 0;
+      override async implementMode2() {
+        this.roles.push('worker');
+        return { turnStatus: 'completed' as const, complete: false, satisfactory: false,
+          summary: 'still asking', checks: [], blocker: 'missing context', approach: 'ask again',
+          contextRequests: ['What value is required?'] };
+      }
+      async resolveContext() {
+        this.resolved++;
+        return { status: 'available' as const, answer: 'Use new value', provenance: ['README.md'] };
+      }
+    }
+    const backend = new RepeatingBackend([], []);
+    const run = await new Mode2Controller(store, backend).run(store.registerProject(f.repo), 'Set value to new', 'repeat-context');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'no_progress');
+    assert.equal(backend.resolved, 1);
+    assert.equal(backend.roles.filter(role => role === 'worker').length, 3);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('worker thread recycles at a safe rejected-review checkpoint without resetting findings', async () => {
   const f = fixture({ threadRecycleInputTokens: 1000, threadRecycleMinCheckpoints: 2 });
   const store = new Store(f.config);

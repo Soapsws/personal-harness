@@ -39,7 +39,7 @@ const mode4FollowupSchema = { type: 'object', additionalProperties: false,
 
 const workerSchema = {
   type: 'object', additionalProperties: false,
-  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker', 'backupSweep', 'artifactFeedback'],
+  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker', 'backupSweep', 'artifactFeedback', 'contextRequests'],
   properties: { complete: { type: 'boolean' }, satisfactory: { type: 'boolean' }, summary: { type: 'string' },
     checks: { type: 'array', items: { type: 'string' } }, blocker: { type: ['string', 'null'] },
     artifactFeedback: { type: 'array', items: { type: 'object', additionalProperties: false,
@@ -48,6 +48,7 @@ const workerSchema = {
           properties: { id: { type: 'string' }, version: { type: 'integer' } } },
         rating: { type: 'integer', enum: [-1,0,1,2] }, reason: { type: 'string' }
       } } },
+    contextRequests: { type: 'array', items: { type: 'string' } },
     backupSweep: { type: ['object', 'null'], additionalProperties: false,
       required: ['reason', 'uncertainty', 'request', 'scope'], properties: {
         reason: { type: 'string' }, uncertainty: { type: 'string' },
@@ -68,6 +69,11 @@ const maintenanceSchema = { type: 'object', additionalProperties: false, require
       sourceTaskIds: { type: 'array', items: { type: 'string' } },
       strategy: { type: ['string','null'] }, reason: { type: ['string','null'] } } } }
 } };
+const contextAnswerSchema = { type: 'object', additionalProperties: false,
+  required: ['status','answer','provenance'], properties: {
+    status: { type: 'string', enum: ['available','unavailable'] }, answer: { type: 'string' },
+    provenance: { type: 'array', items: { type: 'string' } }
+  } };
 const mode2WorkerSchema = {
   ...workerSchema,
   required: [...workerSchema.required, 'approach'],
@@ -341,7 +347,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `optionally request a targeted backupSweep with reason, uncertainty, request and scope. ` +
       `Do not request a sweep for known incomplete work. Return backupSweep=null when none is needed. ` +
       `The harness will inspect and commit your candidate. Return artifactFeedback=[] unless a supplied excerpt ` +
-      `was useful or misleading; then rate only that supplied ref with -1, 0, 1 or 2 and a short reason.`;
+      `was useful or misleading; then rate only that supplied ref with -1, 0, 1 or 2 and a short reason. ` +
+      `Return contextRequests=[]; Mode 1 has no context-request loop.`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: workerSchema
@@ -368,7 +375,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Do not claim success if a finding remains or work is partial. Include a short approach description. ` +
       `If fully complete but you recognize remaining assurance uncertainty, optionally request a targeted backupSweep; ` +
       `otherwise return backupSweep=null. Return artifactFeedback=[] unless a supplied excerpt was useful or misleading; ` +
-      `then rate only that supplied ref with -1, 0, 1 or 2 and a short reason.`;
+      `then rate only that supplied ref with -1, 0, 1 or 2 and a short reason. If a specific missing fact blocks progress, ` +
+      `return at most two contextRequests, do not edit the worktree in that turn, and report complete=false. ` +
+      `Otherwise return contextRequests=[].`;
     const turn = await this.server.turn(this.mode2WorkerThreadId!, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: mode2WorkerSchema
@@ -377,6 +386,22 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}`, approach: 'interrupted' };
     this.pendingWorkerHandoff = null;
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+  async resolveContext(input: { taskId: string; query: string; projectPath: string; request: string;
+    artifactRefs: import('./router.ts').ArtifactRef[] }) {
+    const thread = await this.server.request('thread/start', { cwd: input.projectPath,
+      sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are the task-scoped context agent answering one specific worker question. ` +
+      `Read only what is needed from the existing project baseline. Do not edit or implement. ` +
+      `Task ID: ${input.taskId}; original request: ${input.request}. ` +
+      `Question: ${input.query}. Available artifact references: ${JSON.stringify(input.artifactRefs)}. ` +
+      `Return available with a concise answer and concrete provenance, or unavailable with a reason. ` +
+      `Do not guess when the evidence is absent.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never',
+      { sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: contextAnswerSchema });
+    if (turn.status !== 'completed') throw new Error(`context answer turn ${turn.status}`);
+    return finalJson(turn.messages);
   }
 
   async reviewMode2(input: ReviewInput): Promise<ReviewReport> {
@@ -450,7 +475,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Exploration: ${JSON.stringify(input.exploration)}\nOpen independent findings: ${JSON.stringify(input.findings)}\n` +
       `Round: ${input.round}. Continuation guidance: ${input.continuationGuidance ?? 'none'}. ` +
       `Check your work. Report actual checks, completion, satisfaction and any blocker. Do not claim completion for partial work. ` +
-      `Return artifactFeedback=[] because no artifact excerpt is supplied in this turn.`;
+      `Return artifactFeedback=[] because no artifact excerpt is supplied in this turn. ` +
+      `Return contextRequests=[] because this checkpoint already has an exploration phase.`;
     const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false,
         excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema });

@@ -22,6 +22,8 @@ export interface ReviewReport {
 export interface Mode2Backend extends ModeAgentBackend {
   implementMode2(input: Mode2WorkerInput): Promise<unknown>;
   reviewMode2(input: ReviewInput): Promise<unknown>;
+  resolveContext?(input: { taskId: string; query: string; projectPath: string; request: string;
+    artifactRefs: ArtifactRef[] }): Promise<{ status: 'available' | 'unavailable'; answer: string; provenance: string[] }>;
 }
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);

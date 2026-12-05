@@ -29,6 +29,7 @@ export interface WorkerReport {
   checks: string[];
   blocker: string | null;
   artifactFeedback?: Array<{ ref: ArtifactRef; rating: -1 | 0 | 1 | 2; reason: string }>;
+  contextRequests?: string[];
   backupSweep?: { reason: string; uncertainty: string; request: string; scope: string } | null;
 }
 export interface ModeAgentBackend {
@@ -59,6 +60,9 @@ export function validateWorkerReport(raw: unknown): WorkerReport {
       typeof item.ref?.id !== 'string' || !Number.isInteger(item.ref.version) ||
       ![-1,0,1,2].includes(item.rating) || typeof item.reason !== 'string' || item.reason.length > 500)))
     throw new Error('malformed artifact feedback');
+  if (r.contextRequests !== undefined && (!Array.isArray(r.contextRequests) || r.contextRequests.length > 2 ||
+    r.contextRequests.some((query: unknown) => typeof query !== 'string' || !query.trim() || query.length > 500)))
+    throw new Error('malformed context requests');
   return r as unknown as WorkerReport;
 }
 

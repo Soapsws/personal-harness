@@ -9,6 +9,7 @@ import { WorkspaceManager } from './workspace.ts';
 import { contextPackage, recordWorkerFeedback, workerArtifactPackage } from './context-broker.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import type { TaskState } from './core.ts';
+import { ContextRequests } from './context-requests.ts';
 import { HandoffService } from './handoff.ts';
 
 function git(path: string, ...args: string[]) {
@@ -104,6 +105,22 @@ export class Mode2Controller {
         const worker = validateMode2WorkerReport(rawWorker);
         recordWorkerFeedback(this.store, projectId, taskId, workerArtifacts.query, worker.artifactFeedback);
         this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
+        if (worker.turnStatus === 'completed' && worker.contextRequests?.length) {
+          if (worker.complete || candidateFingerprint(workspace.path).hasChanges)
+            throw new Error('Mode 2 context request must precede worker edits and completion');
+          const resolved = await this.resolveWorkerContext(taskId, projectId, runId, request,
+            decision.artifactRefs, worker.contextRequests);
+          const counter = this.store.incrementCounter(taskId, 'context', resolved.newEvidence,
+            resolved.newEvidence ? null : 'no_progress');
+          if (counter.retryCount >= this.store.config.maxRetries ||
+            counter.noProgressCount >= this.store.config.noProgressThreshold) {
+            this.store.requestUser(taskId, 'Mode 2 worker repeated a context request without new usable evidence.');
+            this.store.transition(taskId, 'RUNNING', 'AWAITING_USER', 'no_progress');
+            return this.store.run(runId);
+          }
+          guidance = resolved.guidance; round++;
+          continue;
+        }
         if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
           this.store.checkpoint(taskId, 'worker_blocked', { round, worker });
           this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
@@ -210,6 +227,22 @@ export class Mode2Controller {
         const worker = validateMode2WorkerReport(rawWorker);
         recordWorkerFeedback(this.store, projectId, taskId, workerArtifacts.query, worker.artifactFeedback);
         this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
+        if (worker.turnStatus === 'completed' && worker.contextRequests?.length) {
+          if (worker.complete || candidateFingerprint(task.workspacePath).hasChanges)
+            throw new Error('Mode 2 context request must precede worker edits and completion');
+          const resolved = await this.resolveWorkerContext(taskId, projectId, runId, request,
+            decision.artifactRefs, worker.contextRequests);
+          const counter = this.store.incrementCounter(taskId, 'context', resolved.newEvidence,
+            resolved.newEvidence ? null : 'no_progress');
+          if (counter.retryCount >= this.store.config.maxRetries ||
+            counter.noProgressCount >= this.store.config.noProgressThreshold) {
+            this.store.requestUser(taskId, 'Mode 2 worker repeated a context request without new usable evidence.');
+            this.store.transition(taskId, 'RUNNING', 'AWAITING_USER', 'no_progress');
+            return this.store.run(runId);
+          }
+          guidance = resolved.guidance; round++;
+          continue;
+        }
         if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
           this.store.checkpoint(taskId, 'worker_blocked', { round, worker });
           this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
@@ -268,6 +301,35 @@ export class Mode2Controller {
   }
   private admitTurn(runId: string, taskId: string, role: string) {
     return new ResourceService(this.store).admitTurn(runId, taskId, role, this.backend.readQuota?.bind(this.backend));
+  }
+  private async resolveWorkerContext(taskId: string, projectId: string, runId: string, request: string,
+    artifactRefs: Array<{ id: string; version: number }>, queries: string[]) {
+    const contexts = new ContextRequests(this.store), results: Array<{ query: string; status: string; result: string | null }> = [];
+    let newEvidence = false;
+    for (const query of queries) {
+      let item = contexts.request(taskId, query, { artifactRefs, sourceAvailability: ['project-local'] });
+      if (item.status === 'pending') {
+        await this.admitTurn(runId, taskId, 'context');
+        const invocationId = this.store.recordInvocation(taskId, 'context', 'mode2', 'running');
+        try {
+          const response = this.backend.resolveContext ? await this.backend.resolveContext({ taskId, query,
+            projectPath: this.store.projectPath(projectId), request, artifactRefs }) :
+            { status: 'unavailable' as const, answer: 'context resolver unavailable', provenance: [] };
+          this.captureTelemetry(projectId, runId, taskId, invocationId);
+          if (!['available','unavailable'].includes(response.status) || typeof response.answer !== 'string' ||
+            !response.answer.trim() || !Array.isArray(response.provenance) ||
+            response.provenance.some(p => typeof p !== 'string' || !p.trim()) ||
+            (response.status === 'available' && !response.provenance.length))
+            throw new Error('malformed context answer');
+          item = contexts.complete(item.id, response.status,
+            JSON.stringify({ answer: response.answer, provenance: response.provenance }));
+          this.store.finishInvocation(invocationId, 'completed');
+          if (response.status === 'available') newEvidence = true;
+        } catch (error) { this.store.finishInvocation(invocationId, 'failed'); throw error; }
+      }
+      results.push({ query, status: item.status, result: item.result });
+    }
+    return { newEvidence, guidance: `Context answers (verified scope): ${JSON.stringify(results).slice(0, 3000)}` };
   }
   private resourcePause(taskId: string, runId: string, state: TaskState,
     error: ResourceAdmissionError) {
