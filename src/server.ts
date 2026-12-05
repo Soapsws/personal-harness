@@ -1,0 +1,651 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import Fastify from 'fastify';
+import websocket from '@fastify/websocket';
+import staticFiles from '@fastify/static';
+import { Store } from './store.ts';
+import { MockBackend } from './mock-backend.ts';
+import { Supervisor } from './supervisor.ts';
+import { CodexModeBackend } from './codex-mode-backend.ts';
+import { Mode1Controller } from './mode1-controller.ts';
+import { Mode2Controller } from './mode2-controller.ts';
+import { Mode3Controller } from './mode3-controller.ts';
+import { Mode4Controller } from './mode4.ts';
+import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
+import { ApplyService } from './apply.ts';
+import { runJanitorTick } from './janitor-runner.ts';
+import { ConversationService } from './conversations.ts';
+import { commandSchemas } from './api-contracts.ts';
+import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import type { AgentBackend } from './core.ts';
+
+type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
+  conversationId?: string; sourceAmendmentId?: string };
+const safeEqual = (a: string, b: string) => {
+  const aa = Buffer.from(a), bb = Buffer.from(b);
+  return aa.length === bb.length && timingSafeEqual(aa, bb);
+};
+const queryNumber = (value: unknown, fallback: number, max: number) => {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0 || n > max) throw new Error('invalid query number');
+  return n;
+};
+const stringField = (body: any, name: string, max: number) => {
+  const value = body?.[name];
+  if (typeof value !== 'string' || !value.trim() || value.length > max)
+    throw new Error(`invalid ${name}`);
+  return value;
+};
+
+type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'close'> &
+  Partial<Pick<CodexModeBackend, 'drainTelemetry' | 'interruptActiveTurns'>>;
+export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
+  openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
+  mockFactory: () => AgentBackend = () => new MockBackend(),
+  openImplementation: () => Promise<CodexModeBackend> = () => CodexModeBackend.open()) {
+  const app = Fastify({ logger: false, bodyLimit: 64 * 1024,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
+  await app.register(websocket);
+  const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
+  if (existsSync(join(dist, 'index.html')))
+    await app.register(staticFiles, { root: join(dist, 'assets'), prefix: '/assets/' });
+  const active = new Map<string, Promise<unknown>>();
+  const launching = new Map<string, Promise<void>>();
+  const activeRuns = new Map<string, Promise<unknown>>();
+  const activeDiscussions = new Map<string, DiscussionBackend>();
+  const activeImplementations = new Map<string, CodexModeBackend>();
+  const activeMode4Leaves = new Map<string, Mode4CodexLeaves>();
+  const interruptRequests = new Set<string>();
+  let shuttingDown = false;
+  const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
+  let timer: NodeJS.Timeout | undefined;
+  let janitorTimer: NodeJS.Timeout | undefined;
+  let maintenance: Promise<void> | undefined;
+  const tickMaintenance = () => {
+    if (maintenance || shuttingDown) return;
+    maintenance = runJanitorTick(store).then(rows => {
+      for (const row of rows) if (row.status === 'failed')
+        console.error(`janitor schedule ${row.scheduleId} batch ${row.batchId} failed`);
+    }).catch(error => console.error('janitor tick failed:', error))
+      .finally(() => { maintenance = undefined; });
+  };
+  const startDiscussion = (conversation: ReturnType<ConversationService['read']>, message: string,
+    messageId: string, runId: string, taskId: string, backend: DiscussionBackend) => {
+    const service = new ConversationService(store);
+    const job = (async () => {
+      let invocationId: string | null = null;
+      try {
+        const state = store.task(taskId).state;
+        if (state === 'CREATED') {
+          store.transition(taskId, 'CREATED', 'READY');
+          store.transition(taskId, 'READY', 'RUNNING', 'started');
+        } else if (state === 'AWAITING_USER') store.transition(taskId, 'AWAITING_USER', 'RUNNING');
+        else throw new Error('discussion has no safe start point');
+        await new ResourceService(store).admitTurn(runId, taskId, 'communicative', backend.readQuota.bind(backend));
+        invocationId = store.recordInvocation(taskId, 'communicative', 'codex', 'running');
+        const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
+          history: conversation.messages.filter((row:any) => row.id !== messageId)
+            .map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
+        if (interruptRequests.has(runId)) throw new Error('discussion interrupted by user');
+        const telemetry = backend.drainTelemetry?.();
+        if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
+        if (telemetry) {
+          const counts: Record<string,number> = {};
+          for (const event of telemetry.events) {
+            if (event.method === 'item/agentMessage/delta') counts[event.method] = (counts[event.method] ?? 0) + 1;
+            else store.appendEvent(conversation.projectId, runId, taskId, 'backend.event', 'codex', event);
+          }
+          if (Object.keys(counts).length) store.appendEvent(conversation.projectId, runId, taskId,
+            'backend.event_counts', 'codex', counts);
+          for (const tokens of telemetry.tokenSamples)
+            store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
+        }
+        store.finishInvocation(invocationId, 'completed'); invocationId = null;
+        store.transition(taskId, 'RUNNING', 'VERIFYING');
+        service.append(conversation.id, `${messageId}_reply`, 'assistant', answer, runId);
+        store.transition(taskId, 'VERIFYING', 'SATISFIED');
+      } catch (error) {
+        if (invocationId) store.finishInvocation(invocationId, interruptRequests.has(runId)?'interrupted':'failed');
+        const state = store.task(taskId).state;
+        if (interruptRequests.has(runId)) {
+          store.appendEvent(conversation.projectId,runId,taskId,'conversation.interrupted','human',{});
+          if (['CREATED','READY','RUNNING','VERIFYING'].includes(state))
+            store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        } else if (error instanceof ResourceAdmissionError) {
+          store.requestUser(taskId, `Communicative turn paused: ${error.message}`);
+          store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        } else {
+          store.appendEvent(conversation.projectId, runId, taskId, 'conversation.error', 'engine', { message: String(error) });
+          if (['CREATED','READY','RUNNING','VERIFYING'].includes(state))
+            store.transition(taskId, state, 'FAILED', 'invalid_result');
+        }
+      }
+    })();
+    activeRuns.set(runId, job);
+    activeDiscussions.set(runId,backend);
+    void job.finally(async () => { activeRuns.delete(runId); activeDiscussions.delete(runId);
+      interruptRequests.delete(runId); await backend.close(); });
+  };
+  const authenticated = (request: any) => {
+    const cookie = /(?:^|;\s*)harness_session=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+    return safeEqual(cookie ?? bearer ?? '', accessToken);
+  };
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('Referrer-Policy', 'no-referrer').header('X-Content-Type-Options', 'nosniff');
+    const host = request.headers.host;
+    if (host && !/^127\.0\.0\.1:\d+$/.test(host)) return reply.code(403).send({ error: 'loopback host required' });
+    const origin = request.headers.origin;
+    if (origin && origin !== `http://${host}`) return reply.code(403).send({ error: 'invalid origin' });
+    if (request.url.startsWith('/auth?')) return;
+    if (!authenticated(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (request.method !== 'GET' && !origin) return reply.code(403).send({ error: 'origin required' });
+  });
+  const requireEmptyBody = async (request: { body: unknown }, reply: { code: (status: number) => { send: (value: unknown) => unknown } }) => {
+    if (request.body !== undefined) return reply.code(400).send({ error: 'request body is not supported' });
+  };
+  app.get('/auth', async (request, reply) => {
+    const token = (request.query as any)?.token;
+    if (typeof token !== 'string' || !safeEqual(token, accessToken))
+      return reply.code(401).send({ error: 'unauthorized' });
+    return reply.header('Set-Cookie', `harness_session=${accessToken}; HttpOnly; SameSite=Strict; Path=/`)
+      .redirect('/');
+  });
+  app.get('/', async (_request, reply) => existsSync(join(dist, 'index.html')) ?
+    reply.type('text/html').send(readFileSync(join(dist, 'index.html'))) :
+    { service: 'personal-harness', status: 'ready', apiVersion: 1 });
+  app.get('/api/projects', async () => store.db.prepare('SELECT id,repo_path AS repoPath,created_at AS createdAt FROM projects ORDER BY created_at DESC').all());
+  app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
+    try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/conversations', async (request, reply) => {
+    try { return new ConversationService(store).list(stringField(request.query, 'projectId', 200)); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.post('/api/conversations', { schema: { body: commandSchemas.createConversation } }, async (request, reply) => {
+    try { return new ConversationService(store).create(stringField(request.body, 'projectId', 200),
+      (request.body as any)?.title ?? 'New conversation'); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/conversations/:id', async (request, reply) => {
+    try { return new ConversationService(store).read((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown conversation' }); }
+  });
+  app.post('/api/conversations/:id/messages', { schema: { body: commandSchemas.discuss } }, async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    const service = new ConversationService(store);
+    let conversation: ReturnType<ConversationService['read']>, message: string, messageId: string;
+    try {
+      conversation = service.read((request.params as any).id);
+      message = stringField(request.body, 'message', 32_000);
+      messageId = stringField(request.body, 'messageId', 100);
+      const prior = store.db.prepare('SELECT conversation_id,role,content,run_id FROM conversation_messages WHERE id=?')
+        .get(messageId) as any;
+      if (prior) {
+        if (prior.conversation_id !== conversation.id || prior.role !== 'user' || prior.content !== message)
+          throw new Error('message ID conflict');
+        return reply.code(202).send({ runId: prior.run_id, messageId, active: activeRuns.has(prior.run_id) });
+      }
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    let backend: DiscussionBackend;
+    try { backend = await openDiscussion(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
+    service.append(conversation.id, messageId, 'user', message, created.runId);
+    startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
+    return reply.code(202).send({ runId: created.runId, messageId, active: true });
+  });
+  app.post('/api/conversations/:id/messages/:messageId/resume',
+    { schema: { body: commandSchemas.resumeDiscussion } }, async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    const service = new ConversationService(store);
+    let conversation: ReturnType<ConversationService['read']>;
+    try { conversation = service.read((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown conversation' }); }
+    const messageId = (request.params as any).messageId;
+    const message = conversation.messages.find((row:any) => row.id === messageId && row.role === 'user');
+    if (!message?.runId) return reply.code(404).send({ error: 'unknown discussion message' });
+    const run = store.run(message.runId), task = run.tasks[0];
+    if (activeRuns.has(run.id) || task.phase !== 'conversation' || task.state !== 'AWAITING_USER' ||
+      task.reasonCode !== 'budget_exhausted' ||
+      store.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(task.id))
+      return reply.code(409).send({ error: 'discussion has no safe resource resume point' });
+    const human = store.db.prepare('SELECT id,status FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(task.id) as { id:string; status:string } | undefined;
+    if (!human) return reply.code(409).send({ error: 'resource pause has no question' });
+    if (human.status === 'pending') {
+      let answer: string;
+      try { answer = stringField(request.body, 'answer', 4000); }
+      catch (error) { return reply.code(400).send({ error: String(error) }); }
+      store.answerUser(human.id, answer);
+    } else if (human.status !== 'answered') return reply.code(409).send({ error: 'resource pause answer unavailable' });
+    let backend: DiscussionBackend;
+    try { backend = await openDiscussion(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    startDiscussion(conversation, message.content, messageId, run.id, task.id, backend);
+    return reply.code(202).send({ runId: run.id, messageId, active: true });
+  });
+  app.get('/api/runs', async (request, reply) => {
+    const projectId = (request.query as any)?.projectId;
+    try {
+      store.projectPath(projectId);
+      const ids = store.db.prepare(`SELECT r.id FROM runs r JOIN tasks t ON t.run_id=r.id
+        WHERE r.project_id=? AND t.parent_id IS NULL AND t.phase!='conversation'
+        ORDER BY r.created_at DESC LIMIT 100`)
+        .all(projectId) as Array<{ id: string }>;
+      return ids.map(row => store.run(row.id));
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/runs/:id', async (request, reply) => {
+    try { return store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+  });
+  app.get('/api/runs/:id/amendments', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    return store.db.prepare(`SELECT a.id,a.run_id AS runId,a.content,a.created_at AS createdAt,
+      'proposed' AS status, GROUP_CONCAT(o.run_id) AS followUpRunIds
+      FROM scope_amendments a LEFT JOIN run_origins o ON o.amendment_id=a.id
+      WHERE a.run_id=? GROUP BY a.id ORDER BY a.rowid DESC LIMIT 100`).all(run.id);
+  });
+  app.post('/api/runs/:id/amendments', { schema: { body: commandSchemas.proposeAmendment } },
+    async (request, reply) => {
+      let run: ReturnType<Store['run']>, id:string, content:string;
+      try { run = store.run((request.params as any).id);
+        id = stringField(request.body,'id',100); content = stringField(request.body,'content',4000); }
+      catch (error) { return reply.code(400).send({ error: String(error) }); }
+      const existing = store.db.prepare('SELECT run_id AS runId,content,created_at AS createdAt FROM scope_amendments WHERE id=?')
+        .get(id) as {runId:string;content:string;createdAt:string}|undefined;
+      if (existing) {
+        if (existing.runId!==run.id || existing.content!==content)
+          return reply.code(409).send({error:'scope amendment ID conflict'});
+        return {id,...existing,status:'proposed'};
+      }
+      const createdAt=new Date().toISOString();
+      store.transaction(()=>{
+        store.db.prepare('INSERT INTO scope_amendments VALUES (?,?,?,?)').run(id,run.id,content,createdAt);
+        store.appendEvent(run.projectId,run.id,run.tasks[0]?.id??null,'scope.amendment_proposed','human',
+          {amendmentId:id});
+      });
+      return {id,runId:run.id,content,createdAt,status:'proposed'};
+    });
+  app.get('/api/runs/:id/inspection', async (request, reply) => {
+    let runId: string;
+    try { runId = store.run((request.params as any).id).id; }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const tasks = store.db.prepare('SELECT id,parent_id AS parentId,phase,state,candidate_commit AS candidateCommit FROM tasks WHERE run_id=? ORDER BY rowid')
+      .all(runId) as any[];
+    const ids = tasks.map(task => task.id);
+    const taskRows = (query: string) => ids.flatMap(id => store.db.prepare(query).all(id));
+    return {
+      tasks,
+      parentGraphNode: store.db.prepare(`SELECT parent_run_id AS parentRunId,node_key AS nodeKey
+        FROM mode4_nodes WHERE child_run_id=? LIMIT 1`).get(runId) ?? null,
+      sourceAmendment: store.db.prepare(`SELECT a.id,a.run_id AS sourceRunId,a.content
+        FROM run_origins o JOIN scope_amendments a ON a.id=o.amendment_id WHERE o.run_id=?`)
+        .get(runId) ?? null,
+      graph: store.db.prepare(`SELECT node_key AS nodeKey,request,scope,kind,required,dependencies_json AS dependenciesJson,
+        state,selected_mode AS selectedMode,child_run_id AS childRunId,candidate_commit AS candidateCommit
+        FROM mode4_nodes WHERE parent_run_id=? ORDER BY rowid`).all(runId),
+      invocations: taskRows(`SELECT id,task_id AS taskId,role,backend,session_id AS sessionId,status,
+        started_at AS startedAt,completed_at AS completedAt FROM invocations WHERE task_id=? ORDER BY started_at DESC LIMIT 100`),
+      checkpoints: taskRows(`SELECT id,task_id AS taskId,phase,candidate_commit AS candidateCommit,
+        created_at AS createdAt FROM checkpoints WHERE task_id=? ORDER BY created_at DESC LIMIT 100`),
+      handoffs: taskRows(`SELECT id,task_id AS taskId,role,from_session_id AS fromSessionId,
+        to_session_id AS toSessionId,status,trigger,created_at AS createdAt,activated_at AS activatedAt
+        FROM thread_handoffs WHERE task_id=? ORDER BY created_at DESC LIMIT 100`),
+      findings: taskRows(`SELECT id,task_id AS taskId,status,evidence_json AS evidenceJson
+        FROM review_findings WHERE task_id=? LIMIT 100`),
+      tests: taskRows(`SELECT id,task_id AS taskId,candidate_commit AS candidateCommit,outcome,
+        evidence_json AS evidenceJson FROM test_evidence WHERE task_id=? ORDER BY rowid DESC LIMIT 100`),
+      energy: taskRows(`SELECT id,task_id AS taskId,delta,policy_version AS policyVersion,
+        evidence_json AS evidenceJson FROM energy_events WHERE task_id=? ORDER BY rowid LIMIT 200`),
+      resources: store.db.prepare('SELECT at,sample_json AS sampleJson FROM resource_samples WHERE run_id=? ORDER BY rowid DESC LIMIT 100')
+        .all(runId),
+      humanRequests: taskRows(`SELECT id,task_id AS taskId,status,question,answer FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 100`)
+    };
+  });
+  app.get('/api/runs/:id/diff', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const taskId = (request.query as any)?.taskId;
+    const task = taskId ? run.tasks.find(row => row.id === taskId) : run.tasks.find(row => row.candidateCommit);
+    if (!task?.candidateCommit || !task.workspacePath || !/^[0-9a-f]{40}$/.test(task.candidateCommit))
+      return reply.code(404).send({ error: 'candidate diff unavailable' });
+    let path: string, root: string;
+    try { path = realpathSync(resolve(task.workspacePath)); root = realpathSync(resolve(store.config.dataDir)); }
+    catch { return reply.code(404).send({ error: 'candidate workspace unavailable' }); }
+    const rel = relative(root, path);
+    if (rel.startsWith('..') || rel === '' || rel.startsWith('/'))
+      return reply.code(403).send({ error: 'workspace outside supervisor data' });
+    try {
+      const diff = execFileSync('git', ['-C', path, 'diff', '--no-ext-diff', '--unified=3',
+        `${task.candidateCommit}^`, task.candidateCommit], { encoding: 'utf8', maxBuffer: 2_000_000 });
+      return { taskId: task.id, commit: task.candidateCommit, diff: diff.slice(0, 200_000),
+        truncated: diff.length > 200_000 };
+    } catch { return reply.code(409).send({ error: 'candidate diff could not be read' }); }
+  });
+  app.get('/api/runs/:id/apply-preview', async (request, reply) => {
+    try { return new ApplyService(store).preview((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run or repository' }); }
+  });
+  app.post('/api/runs/:id/apply', { schema: { body: commandSchemas.applyRun } }, async (request, reply) => {
+    try {
+      const body = request.body;
+      return new ApplyService(store).apply((request.params as any).id,
+        stringField(body, 'expectedHead', 40), stringField(body, 'expectedCandidate', 40),
+        stringField(body, 'confirmation', 10));
+    } catch (error) { return reply.code(409).send({ error: String(error) }); }
+  });
+  app.get('/api/projects/:id/artifacts', async (request, reply) => {
+    const projectId = (request.params as any).id;
+    try { store.projectPath(projectId); }
+    catch { return reply.code(404).send({ error: 'unknown project' }); }
+    return store.db.prepare(`SELECT a.id,a.title,a.kind,v.version,v.status,v.summary,v.created_at AS createdAt,
+      m.origin_kind AS originKind,m.visibility,m.usage_count AS usageCount
+      FROM artifacts a JOIN artifact_versions v ON v.artifact_id=a.id
+      JOIN artifact_metadata m ON m.artifact_id=v.artifact_id AND m.version=v.version
+      WHERE a.project_id=? AND v.version=(SELECT MAX(version) FROM artifact_versions WHERE artifact_id=a.id)
+      ORDER BY v.created_at DESC LIMIT 200`).all(projectId);
+  });
+  app.get('/api/projects/:id/memory', async (request, reply) => {
+    const projectId = (request.params as any).id, raw = (request.query as any)?.query ?? '';
+    try { store.projectPath(projectId); }
+    catch { return reply.code(404).send({ error: 'unknown project' }); }
+    if (typeof raw !== 'string' || raw.length > 200) return reply.code(400).send({ error: 'invalid query' });
+    const pattern = `%${raw.replace(/[\\%_]/g, (char:string)=>`\\${char}`)}%`;
+    return {
+      artifacts: store.db.prepare(`SELECT a.id,a.title,a.kind,v.version,v.status,v.summary,
+        m.origin_kind AS originKind,m.origin_source AS originSource,m.dependencies_json AS dependenciesJson,
+        m.visibility,m.usage_count AS usageCount FROM artifacts a JOIN artifact_versions v ON v.artifact_id=a.id
+        JOIN artifact_metadata m ON m.artifact_id=v.artifact_id AND m.version=v.version
+        WHERE a.project_id=? AND v.version=(SELECT MAX(version) FROM artifact_versions WHERE artifact_id=a.id)
+        AND (a.title LIKE ? ESCAPE '\\' OR v.summary LIKE ? ESCAPE '\\') ORDER BY v.created_at DESC LIMIT 50`)
+        .all(projectId,pattern,pattern),
+      experience: store.db.prepare(`SELECT e.id,e.version,e.namespace,e.summary,e.source_ids_json AS sourceIdsJson,
+        e.status,e.created_at AS createdAt FROM experience_summaries e WHERE e.project_id=?
+        AND e.version=(SELECT MAX(version) FROM experience_summaries WHERE id=e.id)
+        AND e.summary LIKE ? ESCAPE '\\' ORDER BY e.created_at DESC LIMIT 50`).all(projectId,pattern),
+      playbook: store.db.prepare(`SELECT p.id,p.version,p.namespace,p.title,p.applicability,p.invariant,p.strategy,
+        p.prerequisites,p.status,p.uses,p.evidence_json AS evidenceJson FROM playbook_entries p
+        WHERE p.project_id=? AND p.version=(SELECT MAX(version) FROM playbook_entries WHERE id=p.id)
+        AND (p.title LIKE ? ESCAPE '\\' OR p.strategy LIKE ? ESCAPE '\\')
+        ORDER BY p.created_at DESC LIMIT 50`).all(projectId,pattern,pattern),
+      maintenance: store.db.prepare(`SELECT id,namespace,status,created_at AS createdAt,completed_at AS completedAt
+        FROM maintenance_batches WHERE project_id=?
+        AND (namespace LIKE ? ESCAPE '\\' OR status LIKE ? ESCAPE '\\')
+        ORDER BY created_at DESC LIMIT 50`).all(projectId,pattern,pattern)
+    };
+  });
+  app.get('/api/projects/:id/artifacts/:artifactId/versions', async (request, reply) => {
+    const { id:projectId, artifactId } = request.params as any;
+    const artifact = store.db.prepare('SELECT id,title,kind FROM artifacts WHERE id=? AND project_id=?')
+      .get(artifactId,projectId) as any;
+    if (!artifact) return reply.code(404).send({ error: 'unknown artifact' });
+    const versions = store.db.prepare(`SELECT v.version,v.summary,v.status,v.created_at AS createdAt,
+      m.origin_kind AS originKind,m.origin_source AS originSource,m.dependencies_json AS dependenciesJson,
+      m.visibility FROM artifact_versions v JOIN artifact_metadata m
+      ON m.artifact_id=v.artifact_id AND m.version=v.version WHERE v.artifact_id=? ORDER BY v.version DESC LIMIT 100`)
+      .all(artifactId);
+    return { ...artifact, versions };
+  });
+  app.get('/api/projects/:id/artifacts/:artifactId/versions/:version', async (request, reply) => {
+    const { id:projectId, artifactId, version:rawVersion } = request.params as any;
+    if (typeof rawVersion !== 'string' || !/^[1-9]\d{0,8}$/.test(rawVersion))
+      return reply.code(400).send({ error: 'invalid artifact version' });
+    const row = store.db.prepare('SELECT 1 FROM artifacts WHERE id=? AND project_id=?')
+      .get(artifactId,projectId);
+    if (!row) return reply.code(404).send({ error: 'unknown artifact' });
+    try {
+      const artifact=store.artifact({id:artifactId,version:Number(rawVersion)});
+      return { id:artifactId,version:Number(rawVersion),title:artifact.title,kind:artifact.kind,
+        contentHash:artifact.contentHash,content:artifact.content.slice(0,20000),truncated:artifact.content.length>20000 };
+    } catch (error) {
+      if (String(error).includes('unknown artifact version'))
+        return reply.code(404).send({ error: 'artifact version unavailable' });
+      app.log.error({ error:String(error),artifactId,version:rawVersion }, 'artifact content read failed');
+      return reply.code(409).send({ error: 'artifact content failed integrity or availability check' });
+    }
+  });
+  app.get('/api/events', async (request, reply) => {
+    const q = request.query as any;
+    try {
+      store.projectPath(q.projectId);
+      const limit = queryNumber(q.limit, 500, 5000) || 500;
+      if (q.before !== undefined) {
+        if (q.after !== undefined) throw new Error('choose before or after');
+        return { events: store.eventsBefore(q.projectId, queryNumber(q.before, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),limit) };
+      }
+      return { events: store.eventsAfter(q.projectId, queryNumber(q.after, 0, Number.MAX_SAFE_INTEGER),limit) };
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/human-requests', async (request, reply) => {
+    try {
+      const runId = stringField(request.query, 'runId', 200);
+      store.run(runId);
+      return store.db.prepare(`SELECT h.id,h.task_id AS taskId,h.status,h.question,h.options_json AS optionsJson,
+        h.recommendation FROM human_requests h JOIN tasks t ON t.id=h.task_id
+        WHERE t.run_id=? ORDER BY h.rowid`).all(runId);
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.post('/api/human-requests/:id/answer', { schema: { body: commandSchemas.answerHuman } }, async (request, reply) => {
+    try { return { taskId: store.answerUser((request.params as any).id,
+      stringField(request.body, 'answer', 4000)) }; }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.post('/api/runs/:id/resume', { preHandler: requireEmptyBody }, async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const task = run.tasks[0];
+    if (activeRuns.has(run.id)) return reply.code(409).send({ error: 'run already active' });
+    if (task.state !== 'AWAITING_USER' || ![1, 2, 3].includes(task.selectedMode ?? 0))
+      return reply.code(409).send({ error: 'run has no supported safe resume point' });
+    const answer = store.db.prepare('SELECT status FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(task.id) as { status: string } | undefined;
+    if (answer?.status !== 'answered') return reply.code(409).send({ error: 'current question must be answered' });
+    let backend: CodexModeBackend;
+    try { backend = await openImplementation(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const job = task.selectedMode === 1 ? new Mode1Controller(store, backend).resume(run.id)
+      : task.selectedMode === 2 ? new Mode2Controller(store, backend).resume(run.id)
+      : new Mode3Controller(store, backend).resume(run.id);
+    activeRuns.set(run.id, job);
+    activeImplementations.set(run.id,backend);
+    void job.catch(error => app.log.error({ error: String(error), runId: run.id }, 'resume failed'))
+      .finally(async () => { activeRuns.delete(run.id); activeImplementations.delete(run.id); await backend.close(); });
+    return reply.code(202).send({ runId: run.id, active: true });
+  });
+  app.post('/api/runs/:id/retry', { schema: { body: commandSchemas.retryRun } }, async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    let old: ReturnType<Store['run']>, key: string;
+    try { old = store.run((request.params as any).id); key = stringField(request.body, 'key', 200); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+    if (old.tasks[0]?.phase !== 'mode4' || activeRuns.has(old.id))
+      return reply.code(409).send({ error: 'Mode 4 retry unavailable for this run' });
+    const existing = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(old.projectId, key) as { id:string } | undefined;
+    if (existing) return reply.code(202).send({ runId: existing.id, active: activeRuns.has(existing.id) });
+    let backend: CodexModeBackend;
+    try { backend = await openImplementation(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const leaves=new Mode4CodexLeaves(store);
+    const job = new Mode4Controller(store, backend, leaves).retryFrom(old.id, key);
+    void job.catch(()=>{});
+    await Promise.resolve();
+    const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(old.projectId, key) as { id:string } | undefined;
+    if (!row) {
+      try { await job; } catch (error) { await backend.close(); return reply.code(409).send({ error: String(error) }); }
+      await backend.close();
+      return reply.code(500).send({ error: 'retry did not create a run' });
+    }
+    activeRuns.set(row.id, job);
+    activeImplementations.set(row.id,backend);
+    activeMode4Leaves.set(row.id,leaves);
+    void job.catch(error => app.log.error({ error: String(error), runId: row.id }, 'Mode 4 retry failed'))
+      .finally(async () => { activeRuns.delete(row.id); activeImplementations.delete(row.id);
+        activeMode4Leaves.delete(row.id);interruptRequests.delete(row.id);await backend.close(); });
+    return reply.code(202).send({ runId: row.id, active: true });
+  });
+  app.post('/api/runs/:id/cancel', { preHandler: requireEmptyBody }, async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const task = run.tasks[0];
+    if (activeRuns.has(run.id) || !['CREATED','ROUTING','READY','AWAITING_USER'].includes(task.state))
+      return reply.code(409).send({ error: 'run cannot be cancelled at an active or terminal checkpoint' });
+    store.transition(task.id, task.state, 'CANCELLED', 'user_cancelled');
+    return { runId: run.id, state: 'CANCELLED' };
+  });
+  app.post('/api/runs/:id/interrupt', { preHandler: requireEmptyBody }, async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run=store.run((request.params as any).id); }
+    catch { return reply.code(404).send({error:'unknown run'}); }
+    const backend=activeDiscussions.get(run.id) ?? activeImplementations.get(run.id);
+    if (!backend?.interruptActiveTurns || !activeRuns.has(run.id) ||
+      !['ROUTING','READY','RUNNING','VERIFYING'].includes(run.tasks[0]?.state))
+      return reply.code(409).send({error:'active turn interruption unavailable for this run'});
+    if (!interruptRequests.has(run.id)) {
+      interruptRequests.add(run.id);
+      store.appendEvent(run.projectId,run.id,run.tasks[0].id,'run.interrupt_requested','human',{});
+      void backend.interruptActiveTurns().catch(error =>
+        app.log.error({error:String(error),runId:run.id},'turn interruption request failed'));
+      const leaves=activeMode4Leaves.get(run.id);
+      if(leaves)void leaves.interruptActiveTurns().catch(error=>
+        app.log.error({error:String(error),runId:run.id},'child interruption request failed'));
+    }
+    return reply.code(202).send({runId:run.id,interruptRequested:true});
+  });
+  app.post('/api/runs', { schema: { body: commandSchemas.startRun } }, async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    let input: StartRun;
+    try {
+      input = { projectId: stringField(request.body, 'projectId', 200),
+        request: stringField(request.body, 'request', 32000), key: stringField(request.body, 'key', 200),
+        mode: (request.body as any)?.mode, conversationId: (request.body as any)?.conversationId,
+        sourceAmendmentId:(request.body as any)?.sourceAmendmentId };
+      if (![1, 2, 3, 4, 'mock'].includes(input.mode)) throw new Error('invalid mode');
+      store.projectPath(input.projectId);
+      if (input.conversationId !== undefined) {
+        const conversation = new ConversationService(store).read(stringField(request.body, 'conversationId', 200));
+        if (conversation.projectId !== input.projectId) throw new Error('conversation belongs to another project');
+      }
+      if (input.sourceAmendmentId !== undefined) {
+        const amendment=store.db.prepare(`SELECT r.project_id AS projectId,r.state
+          FROM scope_amendments a JOIN runs r ON r.id=a.run_id WHERE a.id=?`).get(
+            stringField(request.body,'sourceAmendmentId',100)) as {projectId:string;state:string}|undefined;
+        if (!amendment || amendment.projectId!==input.projectId) throw new Error('invalid source amendment');
+        if (amendment.state==='ACTIVE') throw new Error('source run must finish or be interrupted before follow-up');
+      }
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    const linkOrigin=(runId:string)=>{
+      if(!input.sourceAmendmentId)return;
+      const existing=store.db.prepare('SELECT amendment_id AS amendmentId FROM run_origins WHERE run_id=?')
+        .get(runId) as {amendmentId:string}|undefined;
+      if(existing && existing.amendmentId!==input.sourceAmendmentId) throw new Error('run origin conflict');
+      if(!existing)store.db.prepare('INSERT INTO run_origins VALUES (?,?,?)')
+        .run(runId,input.sourceAmendmentId,new Date().toISOString());
+    };
+    const operation = `${input.projectId}:${input.key}`;
+    const existingRow=()=>store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(input.projectId,input.key) as {id:string}|undefined;
+    const validateExisting=(id:string)=>{
+      const prior=store.run(id), phase=input.mode==='mock'?'infrastructure_probe':`mode${input.mode}`;
+      if(prior.originalRequest!==input.request || prior.tasks[0]?.phase!==phase)
+        throw new Error('idempotency key reused with different task or mode');
+      const message=store.db.prepare('SELECT conversation_id AS conversationId FROM conversation_messages WHERE id=?')
+        .get(`task_${id}`) as {conversationId:string}|undefined;
+      if((message?.conversationId??undefined)!==input.conversationId)
+        throw new Error('idempotency key reused with different conversation');
+      const origin=store.db.prepare('SELECT amendment_id AS amendmentId FROM run_origins WHERE run_id=?')
+        .get(id) as {amendmentId:string}|undefined;
+      if((origin?.amendmentId??undefined)!==input.sourceAmendmentId)
+        throw new Error('idempotency key reused with different scope origin');
+    };
+    const pending=launching.get(operation);
+    if(pending)await pending;
+    const prior=existingRow();
+    if(prior) {
+      try {validateExisting(prior.id);}
+      catch(error){return reply.code(409).send({error:String(error)});}
+      return reply.code(202).send({runId:prior.id,active:activeRuns.has(prior.id)});
+    }
+    if(pending)return reply.code(409).send({error:'prior launch did not create a run; retry with a new key'});
+    let releaseLaunch:()=>void=()=>{};
+    const launchGate=new Promise<void>(resolve=>{releaseLaunch=resolve;});
+    launching.set(operation,launchGate);
+    let backend: CodexModeBackend | undefined;
+    try {
+      if (input.mode !== 'mock') backend = await openImplementation();
+      const leaves=input.mode===4?new Mode4CodexLeaves(store):undefined;
+      const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
+        : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
+        : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
+        : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
+        : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key, 4);
+      const row=existingRow();
+      if (row && input.conversationId)
+        new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
+      if (row) linkOrigin(row.id);
+      active.set(operation, job);
+      if (row) activeRuns.set(row.id, job);
+      if (row && backend) activeImplementations.set(row.id,backend);
+      if (row && leaves) activeMode4Leaves.set(row.id,leaves);
+      void job.catch(error => {
+        app.log.error({ error: String(error), operation }, 'run failed');
+      }).finally(async () => { active.delete(operation); if (row) {activeRuns.delete(row.id);
+        activeImplementations.delete(row.id);activeMode4Leaves.delete(row.id);
+        interruptRequests.delete(row.id);} await backend?.close(); });
+      launching.delete(operation);releaseLaunch();
+      return reply.code(202).send({ runId: row?.id ?? null, active: true });
+    } catch (error) {
+      try { await backend?.close(); }
+      finally { launching.delete(operation);releaseLaunch(); }
+      return reply.code(500).send({ error: String(error) });
+    }
+  });
+  app.get('/api/events/stream', { websocket: true }, (socket, request) => {
+    const q = request.query as any;
+    try { store.projectPath(q.projectId); }
+    catch { socket.close(1008, 'unknown project'); return; }
+    let cursor: number;
+    try { cursor = queryNumber(q.after, 0, Number.MAX_SAFE_INTEGER); }
+    catch { socket.close(1008, 'invalid cursor'); return; }
+    const client = { socket, projectId: q.projectId as string, cursor };
+    sockets.add(client);
+    socket.on('close', () => sockets.delete(client));
+    const backlog = store.eventsAfter(client.projectId, client.cursor, 500);
+    for (const event of backlog) { socket.send(JSON.stringify(event)); client.cursor = event.sequence; }
+  });
+  timer = setInterval(() => {
+    for (const client of sockets) {
+      if (client.socket.readyState !== 1 || client.socket.bufferedAmount > 1_000_000) continue;
+      const events = store.eventsAfter(client.projectId, client.cursor, 200);
+      for (const event of events) { client.socket.send(JSON.stringify(event)); client.cursor = event.sequence; }
+    }
+  }, 150);
+  timer.unref();
+  janitorTimer = setInterval(tickMaintenance, 60_000);
+  janitorTimer.unref();
+  tickMaintenance();
+  app.addHook('onClose', async () => {
+    if (timer) clearInterval(timer);
+    if (janitorTimer) clearInterval(janitorTimer);
+    for (const client of sockets) client.socket.close();
+    await maintenance;
+  });
+  return { app, accessToken, async shutdown() {
+    shuttingDown = true;
+    await app.close();
+    await Promise.allSettled([...activeRuns.values()]);
+  } };
+}

@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto';
+import { Store } from './store.ts';
+
+const at = () => new Date().toISOString();
+export class ConversationService {
+  readonly store: Store;
+  constructor(store: Store) { this.store = store; }
+  create(projectId: string, title = 'New conversation') {
+    this.store.projectPath(projectId);
+    if (!title.trim() || title.length > 120) throw new Error('invalid conversation title');
+    const id = randomUUID(), time = at();
+    this.store.db.prepare('INSERT INTO conversations VALUES (?,?,?,?,?)').run(id, projectId, title, time, time);
+    this.store.appendEvent(projectId, null, null, 'conversation.created', 'engine', { conversationId: id });
+    return { id, projectId, title, createdAt: time, updatedAt: time };
+  }
+  list(projectId: string) {
+    this.store.projectPath(projectId);
+    return this.store.db.prepare(`SELECT id,project_id AS projectId,title,created_at AS createdAt,
+      updated_at AS updatedAt FROM conversations WHERE project_id=? ORDER BY updated_at DESC LIMIT 100`).all(projectId);
+  }
+  read(id: string) {
+    const row = this.store.db.prepare(`SELECT id,project_id AS projectId,title,created_at AS createdAt,
+      updated_at AS updatedAt FROM conversations WHERE id=?`).get(id) as any;
+    if (!row) throw new Error('unknown conversation');
+    const messages = (this.store.db.prepare(`SELECT m.id,m.role,m.content,m.run_id AS runId,m.created_at AS createdAt,
+      t.state AS runState,(SELECT h.question FROM human_requests h JOIN tasks ht ON ht.id=h.task_id
+        WHERE ht.run_id=m.run_id ORDER BY h.rowid DESC LIMIT 1) AS humanQuestion
+      FROM conversation_messages m LEFT JOIN tasks t
+      ON t.run_id=m.run_id AND t.parent_id IS NULL
+      WHERE m.conversation_id=? ORDER BY m.rowid DESC LIMIT 500`).all(id) as any[]).reverse();
+    return { ...row, messages };
+  }
+  append(id: string, messageId: string, role: 'user' | 'assistant', content: string, runId: string | null = null) {
+    const conversation = this.store.db.prepare('SELECT project_id AS projectId FROM conversations WHERE id=?').get(id) as any;
+    if (!conversation) throw new Error('unknown conversation');
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(messageId) || !content.trim() || content.length > 32_000)
+      throw new Error('invalid conversation message');
+    if (runId && this.store.run(runId).projectId !== conversation.projectId)
+      throw new Error('conversation run belongs to another project');
+    const existing = this.store.db.prepare('SELECT conversation_id,role,content,run_id FROM conversation_messages WHERE id=?')
+      .get(messageId) as any;
+    if (existing) {
+      if (existing.conversation_id !== id || existing.role !== role || existing.content !== content || existing.run_id !== runId)
+        throw new Error('conversation message ID conflict');
+      return messageId;
+    }
+    const time = at();
+    this.store.transaction(() => {
+      this.store.db.prepare('INSERT INTO conversation_messages VALUES (?,?,?,?,?,?)')
+        .run(messageId, id, role, content, runId, time);
+      this.store.db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(time, id);
+      this.store.appendEvent(conversation.projectId, runId, null, 'conversation.message', 'engine',
+        { conversationId: id, messageId, role });
+    });
+    return messageId;
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "personal-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "spike": "node --experimental-strip-types src/spike.ts",
+    "harness": "node --experimental-strip-types src/cli.ts",
+    "serve": "node --experimental-strip-types src/serve.ts",
+    "web:dev": "vite --config web/vite.config.ts",
+    "web:build": "tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
+    "bench:terminal": "node --experimental-strip-types scripts/bench-terminal.ts",
+    "serve:mock-fixture": "node --experimental-strip-types scripts/serve-mock-fixture.ts",
+    "mcp:adapter": "node --experimental-strip-types src/mcp-adapter.ts",
+    "eval:fixture": "node --experimental-strip-types scripts/create-eval-fixture.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@tanstack/react-virtual": "^3.14.32",
+    "@xyflow/react": "^13.0.3",
+    "dockview": "^8.11.1",
+    "dockview-react": "^8.11.1",
+    "fastify": "^5.12.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "uplot": "^1.6.32",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
+  }
+}
