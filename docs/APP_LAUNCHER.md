@@ -6,7 +6,7 @@ The application bundles the built web client, server source, Node runtime and de
 
 The app icon is generated from the approved `assets/personal-harness-logo.png` during `pnpm app:build` and embedded in the signed bundle.
 
-The native launcher and browser were checked with one `Mock demonstration` run: the run reached `SATISFIED`, the event stream and graph appeared, and the loopback listener stopped after **Stop and Quit**. No model call was made. Live Modes 1–4 and `Ask (live)` remain visible in the terminal but are deferred by the owner's current instruction. Their separate Codex CLI availability from a Finder-launched process has not been verified.
+The native launcher and browser were checked with one `Mock` run: the run reached `SATISFIED`, the event stream and graph appeared, and the loopback listener stopped after **Stop and Quit**. No model call was made. Live Modes 1–4 and `Ask (live)` remain visible in the terminal but are deferred by the owner's current instruction. Their separate Codex CLI availability from a Finder-launched process has not been verified.
 
 For developers, `pnpm app:build` rebuilds `dist/Personal Harness.app` from the current checkout. The build requires macOS, Swift Command Line Tools, Node 24, pnpm and installed dependencies; users opening the built app need none of those commands. The installed copy does not update itself when source changes. This machine's default Command Line Tools SDK did not match its Swift compiler patch version, so the build selects the installed macOS 15.4 SDK when present and puts compiler caches in the ignored `dist/` directory. Packaging preserves pnpm's relative symlinks inside the app before code signing.
 

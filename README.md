@@ -1,12 +1,25 @@
 # personal-harness
 
-A local adaptive Codex supervisor with four execution modes, durable evidence, a standalone terminal, and an optional stdio MCP adapter. The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
+A local supervisor for Codex coding runs. It reads a registered Git repository, runs work in isolated Git worktrees, records the decisions and evidence, and leaves accepted code separate until you review and apply it. Its macOS launcher starts a local service and opens the control screen in your browser.
 
-For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md).
+Live runs use your signed-in Codex account through the local App Server. The harness can also read its own saved runs, events, reviews, tests, artifacts, memory, and reported quota samples. It **does not currently connect to Codex Desktop** or read Desktop chats and connected apps. An optional stdio MCP adapter exists but has not been installed or invoked in Desktop.
+
+For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md). The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
+
+## What works now
+
+- **Mock:** a no-model run that demonstrates project selection, events, graph, inspection, and persistence. It does not implement the request.
+- **Mode 1 · direct:** one Codex worker implements and checks a candidate.
+- **Mode 2 · review:** a separate reviewer checks the worker's candidate and can require repair.
+- **Mode 3 · adversarial:** baseline exploration, checkpoints, independent reviews, and tests from an isolated blind tester. The blind tester requires macOS `sandbox-exec` and a passing isolation canary.
+- **Mode 4 · composition:** a dependency graph of separately routed child runs and an independently checked integration result.
+- **Terminal controls:** conversations, live read-only Ask, run graph, event history, agents, resources, memory, tests, findings, interruption, safe resume or recovery where supported, candidate diff, and a separately confirmed apply action.
+
+The individual live Mode 1–4 controller paths have been exercised in development. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run. The owner has deferred further live model runs for now.
 
 ## Install and check
 
-Use Node.js 24 or later, pnpm, Git, and a signed-in Codex CLI account for live runs. Mock checks do not call a model. Mode 3's blind adversary currently requires macOS `sandbox-exec`; its canary fails closed if isolation cannot be established.
+Building from source requires Node.js 24 or later, pnpm, and Git. Live runs require a signed-in Codex account. Opening the installed macOS app does not require pnpm. Mock checks do not call a model.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -27,7 +40,7 @@ For development from a checkout, the equivalent command is:
 pnpm start
 ```
 
-Open the one-time loopback URL printed by the service. Register a clean Git repository path, create or choose a conversation, and select an explicit mode before `Run task`. For a no-model first check, leave **Mock demonstration** selected. The mock records a completed run and evidence, but does not perform the requested coding work. `Ask (live)` and Modes 1–4 use the signed-in Codex account, so leave them unused while live runs are deferred. The service binds `127.0.0.1`, requires a per-process token, and keeps work running if a browser panel closes. A restart preserves durable data but interrupts unfinished work for recovery. The default data directory is `~/.local/share/personal-harness`.
+If starting from source, open the one-time loopback URL printed by the service. In the installed app, the launcher opens it for you. Register the absolute path to a Git repository's top level, create or choose a conversation, and select an explicit mode before **Run task**. The primary checkout must be clean for a coding run. For a no-model first check, leave **Mock** selected. **Ask (live)** and Modes 1–4 use the signed-in Codex account, so leave them unused while live runs are deferred. The service binds `127.0.0.1`, requires a per-process token, and keeps working if the browser tab closes. A restart preserves durable data but interrupts unfinished work for recovery. Source runs default to `~/.local/share/personal-harness`; the installed app stores state in `~/Library/Application Support/Personal Harness`.
 
 For a separate local data directory or port, use `pnpm serve --data-dir PATH --port PORT` after `pnpm web:build`.
 
