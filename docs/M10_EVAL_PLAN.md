@@ -1,6 +1,6 @@
 # Milestone 10 evaluation protocol and readiness
 
-Date: 2026-12-05. **Preparation only; no scored live comparison has run.** The mock tests establish infrastructure behavior, not the harness's effectiveness against vanilla Codex. Live evaluation requires a task set, independent ground truth and an owner-approved model-use budget.
+Date: 2026-12-05. **Preparation only; no scored live comparison has run.** The owner requested no further live model runs yet. The mock tests establish infrastructure behavior, not the harness's effectiveness against vanilla Codex. Live evaluation requires a task set, independent ground truth and a later owner-approved model-use budget.
 
 ## Pilot design
 
@@ -33,4 +33,4 @@ Stop a pilot attempt at its agreed cap and preserve its state; do not silently r
 
 ## Current evidence and next gate
 
-The core suite passed 89/89 after the optional MCP adapter; typecheck and web build passed. The ledger fixture's two public tests pass, its generated Git checkout is clean, and the reported tree hash matches `git rev-parse HEAD^{tree}`. A second generated checkout produced the same tree hash `31f651198f20d2e2da75cc78ed476ee0ad134ada` despite a different commit hash. Milestone 8 synthetic service and browser performance profiles are in [M8_WORKING.md](M8_WORKING.md). The remaining gate is an approved task set and budget for live comparisons, plus independent held-out evaluation. The same budget decision also governs the combined terminal-to-live-implementation smoke.
+The core suite passed 89/89 after the optional MCP adapter; typecheck and web build passed. The ledger fixture's two public tests pass, its generated Git checkout is clean, and the reported tree hash matches `git rev-parse HEAD^{tree}`. A second generated checkout produced the same tree hash `31f651198f20d2e2da75cc78ed476ee0ad134ada` despite a different commit hash. Milestone 8 synthetic service and browser performance profiles are in [M8_WORKING.md](M8_WORKING.md). The live comparison and combined terminal-to-live-implementation smoke are deferred under the owner's no-further-live-runs decision. A future pilot still needs agreed tasks, budget and independent held-out evaluation.
