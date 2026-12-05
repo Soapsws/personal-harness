@@ -341,6 +341,24 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       .all(artifactId);
     return { ...artifact, versions };
   });
+  app.get('/api/projects/:id/artifacts/:artifactId/versions/:version', async (request, reply) => {
+    const { id:projectId, artifactId, version:rawVersion } = request.params as any;
+    if (typeof rawVersion !== 'string' || !/^[1-9]\d{0,8}$/.test(rawVersion))
+      return reply.code(400).send({ error: 'invalid artifact version' });
+    const row = store.db.prepare('SELECT 1 FROM artifacts WHERE id=? AND project_id=?')
+      .get(artifactId,projectId);
+    if (!row) return reply.code(404).send({ error: 'unknown artifact' });
+    try {
+      const artifact=store.artifact({id:artifactId,version:Number(rawVersion)});
+      return { id:artifactId,version:Number(rawVersion),title:artifact.title,kind:artifact.kind,
+        contentHash:artifact.contentHash,content:artifact.content.slice(0,20000),truncated:artifact.content.length>20000 };
+    } catch (error) {
+      if (String(error).includes('unknown artifact version'))
+        return reply.code(404).send({ error: 'artifact version unavailable' });
+      app.log.error({ error:String(error),artifactId,version:rawVersion }, 'artifact content read failed');
+      return reply.code(409).send({ error: 'artifact content failed integrity or availability check' });
+    }
+  });
   app.get('/api/events', async (request, reply) => {
     const q = request.query as any;
     try {

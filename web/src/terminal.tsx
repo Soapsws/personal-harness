@@ -30,6 +30,7 @@ type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
+  draft:string; executionMode:string; composerBusy:boolean;
   conversations:Conversation[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
@@ -37,6 +38,7 @@ type View = { projectId: string | null; runId: string | null; conversationId:str
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
+  draft:'',executionMode:'mock',composerBusy:false,
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
@@ -154,7 +156,9 @@ function ProjectPanel() {
 function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
-  const [prompt, setPrompt] = useState(''), [mode, setMode] = useState<string>('mock'), [busy, setBusy] = useState(false);
+  const prompt=useView(v=>v.draft),mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
+  const setPrompt=(draft:string)=>set({draft}),setMode=(executionMode:string)=>set({executionMode});
+  const setBusy=(composerBusy:boolean)=>set({composerBusy});
   const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
   const ensureConversation=async()=>{
     if(conversationId)return conversationId;
@@ -324,17 +328,30 @@ function MemoryPanel() {
     maintenance:Array<{id:string;namespace:string;status:string;createdAt:string}>}>(null);
   const [versions,setVersions]=useState<null|{title:string;versions:Array<{version:number;summary:string;status:string;
     originKind:string;originSource:string;dependenciesJson:string}>}>(null);
-  useEffect(()=>{setData(null);setVersions(null);if(!projectId)return;let cancelled=false;const timer=window.setTimeout(()=>{
+  const [artifactId,setArtifactId]=useState<string|null>(null);
+  const artifactRef=useRef<string|null>(null);
+  const versionRef=useRef<number|null>(null);
+  const [content,setContent]=useState<null|{version:number;content:string;contentHash:string;truncated:boolean}>(null);
+  useEffect(()=>{setData(null);setVersions(null);setArtifactId(null);artifactRef.current=null;versionRef.current=null;
+    setContent(null);if(!projectId)return;
+    let cancelled=false;const timer=window.setTimeout(()=>{
     void request<typeof data>(`/api/projects/${encodeURIComponent(projectId)}/memory?query=${encodeURIComponent(query)}`)
       .then(value=>{if(!cancelled)setData(value);}).catch(error=>{if(!cancelled)set({error:String(error)});});
   },200);return()=>{cancelled=true;clearTimeout(timer);};},[projectId,query,set]);
-  const inspect=async(id:string)=>{if(!projectId)return;try{setVersions(await request(
-    `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(id)}/versions`));}
+  const inspect=async(id:string)=>{if(!projectId)return;artifactRef.current=id;versionRef.current=null;
+    try{const result=await request<typeof versions>(
+    `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(id)}/versions`);
+    if(useView.getState().projectId===projectId&&artifactRef.current===id){setArtifactId(id);setVersions(result);setContent(null);}}
     catch(error){set({error:String(error)});}};
+  const openVersion=async(version:number)=>{if(!projectId||!artifactId)return;versionRef.current=version;
+    try{const result=await request<typeof content>(
+    `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`);
+    if(useView.getState().projectId===projectId&&artifactRef.current===artifactId&&versionRef.current===version)setContent(result);
+  }catch(error){set({error:String(error)});}};
   return <div className="panel pad"><h2>Artifact memory</h2><input className="wide" aria-label="Search memory" placeholder="Search title, summary or strategy"
     value={query} onChange={e=>setQuery(e.target.value)}/><div className="tabs">
     {(['artifacts','experience','playbook','maintenance'] as const).map(kind=><button key={kind} className={tab===kind?'selected':''}
-      onClick={()=>{setTab(kind);setVersions(null);}}>{kind}</button>)}</div>
+      onClick={()=>{setTab(kind);artifactRef.current=null;versionRef.current=null;setVersions(null);setArtifactId(null);setContent(null);}}>{kind}</button>)}</div>
     {tab==='artifacts' && (data?.artifacts.length ? data.artifacts.map(item=><button className="row" key={item.id} onClick={()=>void inspect(item.id)}>
       <span><strong>{item.title}</strong> <b className="state">v{item.version} · {item.status}</b></span>
       <small>{item.kind} · {item.originKind}/{item.originSource} · {item.visibility} · {item.usageCount} uses</small>
@@ -349,9 +366,12 @@ function MemoryPanel() {
     {tab==='maintenance' && (data?.maintenance.length ? data.maintenance.map(item=><div className="detail stack" key={item.id}>
       <div><strong>{item.namespace}</strong><b className="state">{item.status}</b></div><small>{time(item.createdAt)} · {short(item.id)}</small></div>):
       <div className="empty">No maintenance batches.</div>)}
-    {versions && <div className="versions"><h2>{versions.title} · versions</h2>{versions.versions.map(item=><div className="detail stack" key={item.version}>
+    {versions && <div className="versions"><h2>{versions.title} · versions</h2>{versions.versions.map(item=><button
+      className="detail stack version-row" key={item.version} onClick={()=>void openVersion(item.version)}>
       <div><b>v{item.version}</b><span>{item.status}</span></div><small>{item.originKind}/{item.originSource} · {item.summary}</small>
-      <small>Dependencies: {item.dependenciesJson}</small></div>)}</div>}
+      <small>Dependencies: {item.dependenciesJson}</small></button>)}</div>}
+    {content && <div className="memory-content"><h2>v{content.version} content</h2><small>SHA-256 {content.contentHash}</small>
+      <pre>{content.content}</pre>{content.truncated && <small>Content truncated at 20,000 characters.</small>}</div>}
   </div>;
 }
 
@@ -422,31 +442,57 @@ const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph:
 const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
   events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
   memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
-const layoutKey = 'personal-harness-layout-v1';
+const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v1':'personal-harness-layout-v1';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
   const [visible, setVisible] = useState<string[]>([]);
+  const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
+  const compactRef=useRef(compact),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
   const error=useView(v=>v.error), set=useView(v=>v.set);
+  const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
+    rebuilding.current=true;
+    try{
+      if(!reset){const saved=JSON.parse(localStorage.getItem(layoutKey(nextCompact))??'null');
+        if(saved?.version===1){dock.fromJSON(saved.layout);setVisible(dock.panels.map(panel=>panel.id));return;}}
+      dock.clear();
+      if(nextCompact){
+        dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation});
+        for(const id of ['projects','events','inspector'] as const)
+          dock.addPanel({id,component:id,title:labels[id],position:{referencePanel:'conversation',direction:'within'}});
+        dock.getPanel('conversation')?.api.setActive();
+      }else{
+        dock.addPanel({id:'projects',component:'projects',title:labels.projects});
+        dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation,position:{referencePanel:'projects',direction:'right'}});
+        dock.addPanel({id:'graph',component:'graph',title:labels.graph,position:{referencePanel:'conversation',direction:'right'}});
+        dock.addPanel({id:'events',component:'events',title:labels.events,position:{referencePanel:'conversation',direction:'below'}});
+        dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,position:{referencePanel:'graph',direction:'below'}});
+      }
+      setVisible(dock.panels.map(panel=>panel.id));
+    }catch(error){dock.clear();dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation});
+      dock.addPanel({id:'projects',component:'projects',title:labels.projects,
+        position:{referencePanel:'conversation',direction:nextCompact?'within':'left'}});
+      setVisible(dock.panels.map(panel=>panel.id));set({error:`Layout restored to a safe default: ${String(error)}`});
+    }finally{rebuilding.current=false;}
+  };
   const onReady = (event: DockviewReadyEvent) => {
     const dock = event.api; setApi(dock);
-    try { const saved=JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
-      if (saved?.version===1) dock.fromJSON(saved.layout); else throw new Error('no saved layout'); }
-    catch { dock.addPanel({id:'projects',component:'projects',title:labels.projects});
-      dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation,position:{referencePanel:'projects',direction:'right'}});
-      dock.addPanel({id:'graph',component:'graph',title:labels.graph,position:{referencePanel:'conversation',direction:'right'}});
-      dock.addPanel({id:'events',component:'events',title:labels.events,position:{referencePanel:'conversation',direction:'below'}});
-      dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,position:{referencePanel:'graph',direction:'below'}}); }
-    setVisible(dock.panels.map(p=>p.id));
-    dock.onDidLayoutChange(() => { localStorage.setItem(layoutKey,JSON.stringify({version:1,layout:dock.toJSON()}));
+    restore(dock,compactRef.current);
+    dock.onDidLayoutChange(() => { if(rebuilding.current)return;
+      localStorage.setItem(layoutKey(compactRef.current),JSON.stringify({version:1,layout:dock.toJSON()}));
       setVisible(dock.panels.map(p=>p.id)); });
   };
+  useEffect(()=>{const media=window.matchMedia('(max-width:800px)');const change=(event:MediaQueryListEvent)=>{
+    compactRef.current=event.matches;setCompact(event.matches);if(api)restore(api,event.matches);
+  };media.addEventListener('change',change);return()=>media.removeEventListener('change',change);},[api]);
   const toggle = (id: keyof typeof panels) => { if (!api) return;
     const panel=api.getPanel(id); if (panel) panel.api.close(); else api.addPanel({id,component:id,title:labels[id]}); };
-  const reset = () => { localStorage.removeItem(layoutKey); location.reload(); };
+  const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
+  const reset = () => { localStorage.removeItem(layoutKey(compact));if(api)restore(api,compact,true); };
   return <div className="app"><header className="topbar"><div className="brand"><span className="mark">◇</span><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
     <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
+    <button className="subtle" onClick={switchLayout}>{compact?'Workstation':'Compact'}</button>
     <button className="subtle" onClick={reset}>Reset layout</button></header>
     <nav className="toolbar"><span className="section-label">PANELS</span>{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
       className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>

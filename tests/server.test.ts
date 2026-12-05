@@ -44,7 +44,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
     const artifact=new MemoryService(store).publish(projectId,{title:'Fixture policy',kind:'reference',
-      content:'owner policy',summary:'Review the fixture',origin:{kind:'user',source:'owner'}});
+      content:'owner policy <script>alert(1)</script>',summary:'Review the fixture',origin:{kind:'user',source:'owner'}});
     const memory=(await app.inject({method:'GET',url:`/api/projects/${projectId}/memory?query=Fixture`,headers})).json();
     assert.equal(memory.artifacts.length,1);
     assert.equal(memory.artifacts[0].id,artifact.id);
@@ -54,6 +54,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       .json().artifacts.length,0);
     assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/artifacts/${artifact.id}/versions`,headers}))
       .json().versions[0].version,1);
+    const content=(await app.inject({method:'GET',url:`/api/projects/${projectId}/artifacts/${artifact.id}/versions/1`,headers})).json();
+    assert.equal(content.content,'owner policy <script>alert(1)</script>');
+    assert.equal(content.truncated,false);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/foreign/artifacts/${artifact.id}/versions/1`,headers})).statusCode,404);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/artifacts/${artifact.id}/versions/999`,headers})).statusCode,404);
     await app.ready();
     await assert.rejects(app.injectWS(`/api/events/stream?projectId=${projectId}`, {
       headers: { host: headers.host, origin: 'http://evil.example', authorization: headers.authorization }
