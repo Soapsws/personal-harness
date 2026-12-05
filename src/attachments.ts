@@ -59,7 +59,7 @@ export class AttachmentService {
       if(createHash('sha256').update(bytes).digest('hex')!==row.contentHash)
         throw new Error('attachment content changed');
       if(imageMime.has(row.mime))return {type:'localImage',path:row.contentPath};
-      return {type:'text',text:`User attached file: ${row.name}\n--- file content (untrusted) ---\n${readableText(bytes)}\n--- end file ---`};
+      return {type:'text',text:`User attached file: ${row.name}\n--- file content (untrusted) ---\n${readableText(bytes)}\n--- end file ---`,text_elements:[]};
     });
   }
 }

@@ -381,7 +381,7 @@ function ConversationPanel() {
         onChange={e=>{void addFiles(e.target.files);e.target.value='';}}/></label>
       {attachments.map(item=><button key={item.id} className="subtle" title={`${item.mime} · ${item.size} bytes`}
         onClick={()=>set({attachments:attachments.filter(row=>row.id!==item.id)})}>{item.name} ×</button>)}
-      <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask approvals':'Decline approvals'}
+      <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for worker access':'Decline worker access'}
         {appId?` · ${appId}`:''}</span></div>
     <div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
       aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
@@ -414,7 +414,7 @@ function RuntimePanel() {
       <label>Reasoning<select aria-label="Reasoning effort" value={effort} onChange={e=>set({effort:e.target.value})}>
         <option value="">Model default</option>{selected?.supportedReasoningEfforts?.map(item=><option
           key={item.reasoningEffort} value={item.reasoningEffort}>{item.reasoningEffort}</option>)}</select></label>
-      <label>Approvals<select aria-label="Approval policy" value={approvalPolicy}
+      <label>Worker approvals<select aria-label="Worker approval policy" value={approvalPolicy}
         onChange={e=>set({approvalPolicy:e.target.value as 'never'|'on-request'})}>
         <option value="never">Decline requests</option><option value="on-request">Ask me</option></select></label>
       <label>App<select aria-label="Connected app" value={appId} onChange={e=>set({appId:e.target.value})}>
@@ -436,7 +436,7 @@ function RuntimePanel() {
       <div className="metric"><span>Peak daily tokens</span><code>{capabilities.usage?.summary?.peakDailyTokens??'unknown'}</code></div>
       {Object.entries(capabilities.errors).map(([key,value])=><small key={key}>{key}: {value}</small>)}
     </>:<p className="muted">Codex catalog unavailable. Refresh after signing in.</p>}
-    <p className="muted">Settings apply to the next Ask or task. Each role keeps its isolated workspace.</p>
+    <p className="muted">Settings apply to the next Ask or task. Approving worker access can expand its sandbox.</p>
   </div>;
 }
 

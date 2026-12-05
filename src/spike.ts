@@ -9,7 +9,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
-export type CodexInput = { type: 'text'; text: string; text_elements?: Json[] } |
+export type CodexInput = { type: 'text'; text: string; text_elements: Json[] } |
   { type: 'localImage'; path: string } | { type: 'image'; url: string } |
   { type: 'mention'; name: string; path: string };
 export type ApprovalRequest = { method: string; params: Record<string, unknown> };
@@ -34,6 +34,7 @@ export class AppServer {
   private defaults: TurnDefaults = {};
   private approvalHandler?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
   private attachedThreads = new Set<string>();
+  private approvalEligibleThreads = new Set<string>();
 
   constructor(executable = 'codex', args = ['app-server']) {
     this.proc = spawn(executable, args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -62,7 +63,8 @@ export class AppServer {
     if (typeof msg.id === 'number' && typeof msg.method === 'string') {
       if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval' ||
           msg.method === 'item/permissions/requestApproval') {
-        const handler = this.approvalHandler;
+        const handler = this.approvalEligibleThreads.has(msg.params?.threadId)
+          ? this.approvalHandler : undefined;
         void (handler ? handler({method:msg.method,params:msg.params ?? {}}) : Promise.resolve('decline' as const))
           .then(decision => this.send({ id: msg.id, result: msg.method === 'item/permissions/requestApproval'
             ? {permissions:decision==='accept'||decision==='acceptForSession'
@@ -120,7 +122,7 @@ export class AppServer {
     });
   }
   async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
-    options: { sandboxPolicy?: Json; outputSchema?: Json; input?: CodexInput[] } = {}) {
+    options: { sandboxPolicy?: Json; outputSchema?: Json; input?: CodexInput[]; allowApp?: boolean } = {}) {
     if (this.interruptRequested) throw new UserInterruptionError();
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
@@ -130,14 +132,18 @@ export class AppServer {
     this.listeners.add(listener);
     try {
     const attach = !this.attachedThreads.has(threadId);
+    const workerTurn = !!options.sandboxPolicy && typeof options.sandboxPolicy === 'object' &&
+      !Array.isArray(options.sandboxPolicy) && options.sandboxPolicy.type === 'workspaceWrite';
+    const effectiveApprovalPolicy = workerTurn ? this.defaults.approvalPolicy ?? approvalPolicy : 'never';
+    if (effectiveApprovalPolicy === 'on-request') this.approvalEligibleThreads.add(threadId);
     const started = await this.request('turn/start', {
       threadId, cwd, input: [{ type: 'text', text: `${this.defaults.preamble?
-        `Project instructions:\n${this.defaults.preamble}\n\n`:''}${prompt}${this.defaults.appId?
+        `Project instructions:\n${this.defaults.preamble}\n\n`:''}${prompt}${this.defaults.appId&&options.allowApp?
         `\nConnected app: $${this.defaults.appId}`:''}`, text_elements: [] },
         ...(options.input ?? (attach ? this.defaults.input ?? [] : [])),
-        ...(this.defaults.appId ? [{type:'mention' as const,name:this.defaults.appName ?? this.defaults.appId,
+        ...(this.defaults.appId&&options.allowApp ? [{type:'mention' as const,name:this.defaults.appName ?? this.defaults.appId,
           path:`app://${this.defaults.appId}`}] : [])],
-      approvalPolicy: this.defaults.approvalPolicy ?? approvalPolicy,
+      approvalPolicy: effectiveApprovalPolicy,
       sandboxPolicy: options.sandboxPolicy ?? { type: 'readOnly', networkAccess: false },
       ...(this.defaults.model ? {model:this.defaults.model} : {}),
       ...(this.defaults.effort ? {effort:this.defaults.effort} : {}),
@@ -150,7 +156,8 @@ export class AppServer {
     const completed = await this.waitFor(m => m.method === 'turn/completed' && m.params?.threadId === threadId && m.params?.turn?.id === turnId, timeoutMs);
     if (this.interruptRequested) throw new UserInterruptionError();
     return { turnId, status: completed.params.turn.status, error: completed.params.turn.error, messages };
-    } finally { this.activeTurns.delete(threadId); this.listeners.delete(listener); }
+    } finally { this.activeTurns.delete(threadId); this.approvalEligibleThreads.delete(threadId);
+      this.listeners.delete(listener); }
   }
   async interruptActiveTurns() {
     this.interruptRequested = true;

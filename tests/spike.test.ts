@@ -35,18 +35,25 @@ test('passes settings and attachment once per thread while forwarding a user app
   try {
     await server.initialize();
     server.configure({model:'fixture-model',effort:'high',approvalPolicy:'on-request',
+      appId:'connector-fixture',appName:'Fixture app',
       input:[{type:'text',text:'User attached file: notes.txt\nfixture',text_elements:[]}]});
     server.onApproval(async request=>request.method.includes('requestApproval')?'accept':'decline');
     const thread=(await server.request('thread/start')).thread.id;
-    const first=JSON.parse((await server.turn(thread,'options first',process.cwd())).messages[0]);
+    const first=JSON.parse((await server.turn(thread,'options first',process.cwd(),10000,'never',
+      {allowApp:true})).messages[0]);
     const second=JSON.parse((await server.turn(thread,'options second',process.cwd())).messages[0]);
     assert.equal(first.model,'fixture-model');
     assert.equal(first.effort,'high');
-    assert.equal(first.approvalPolicy,'on-request');
-    assert.deepEqual(first.inputTypes,['text','text']);
+    assert.equal(first.approvalPolicy,'never');
+    assert.deepEqual(first.inputTypes,['text','text','mention']);
     assert.deepEqual(second.inputTypes,['text']);
-    assert.deepEqual((await server.turn(thread,'approval',process.cwd())).messages,['accept']);
-    const permissions=JSON.parse((await server.turn(thread,'permissions',process.cwd())).messages[0]);
+    assert.deepEqual((await server.turn(thread,'approval',process.cwd())).messages,['decline']);
+    const writer=(await server.request('thread/start')).thread.id;
+    const workspaceWrite={type:'workspaceWrite',writableRoots:[process.cwd()],networkAccess:false};
+    assert.deepEqual((await server.turn(writer,'approval',process.cwd(),10000,'never',
+      {sandboxPolicy:workspaceWrite})).messages,['accept']);
+    const permissions=JSON.parse((await server.turn(writer,'permissions',process.cwd(),10000,'never',
+      {sandboxPolicy:workspaceWrite})).messages[0]);
     assert.equal(permissions.scope,'turn');
     assert.deepEqual(permissions.permissions.network,{enabled:true});
   } finally { await server.close(); }

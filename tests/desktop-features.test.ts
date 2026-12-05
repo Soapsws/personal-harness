@@ -49,7 +49,9 @@ test('attachments enforce project scope, content hash and text/image validation'
     const second=f.store.registerProject(secondRepo);
     const attachments=new AttachmentService(f.store);
     const saved=attachments.save(first,'notes.md','text/plain',Buffer.from('hello').toString('base64'));
-    assert.deepEqual(attachments.inputs(first,[saved.id]).map(item=>item.type),['text']);
+    const input=attachments.inputs(first,[saved.id]);
+    assert.deepEqual(input.map(item=>item.type),['text']);
+    assert.deepEqual(input[0].type==='text'?input[0].text_elements:null,[]);
     assert.throws(()=>attachments.inputs(second,[saved.id]),/unknown project attachment/);
     assert.throws(()=>attachments.inputs(first,[saved.id,saved.id]),/invalid attachment list/);
     assert.throws(()=>attachments.save(first,'fake.png','image/png',Buffer.from('not an image').toString('base64')),

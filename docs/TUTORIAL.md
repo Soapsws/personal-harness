@@ -101,6 +101,8 @@ The **Conversation** panel has one request field and two action buttons:
 
 The mode selector controls **Run task**. It does not turn **Ask (live)** into a mock action. A conversation can contain several requests and several runs. A new run is a new attempt, even if you write a similar request.
 
+A Personal Harness conversation is a local grouping and transcript, not one persistent Codex App Server thread. Each **Ask (live)** starts a fresh Codex thread and includes up to eight earlier messages as reference context. **Run task** starts new role threads for the current request; it does not automatically pass earlier chat messages to those roles. Include any earlier decision the task depends on in the request itself or in project instructions.
+
 When a live Ask turn pauses for a resource decision, its message shows a question, a field for your answer, and **Resume discussion**. An active Ask turn may show **Interrupt discussion**. Those controls concern the discussion, not a separate coding run.
 
 ### Runtime settings for the next request
@@ -111,17 +113,19 @@ Open **Runtime** from the panel row. These controls apply when you next click **
 | --- | --- |
 | **Model** | Selects one model returned by the signed-in Codex App Server. **Account default** leaves model choice to Codex. |
 | **Reasoning** | Selects an effort supported by that model. **Model default** leaves effort to Codex. Changing model clears the effort selector. |
-| **Approvals** | **Decline requests** automatically declines requested command or file permissions. **Ask me** shows requests under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. |
-| **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. App tools are still subject to that app's own configuration and policies. |
-| **Account** | Shows quota and usage data returned by App Server. **Unknown** means the endpoint did not supply a usable value. **Refresh** reads the catalog again without making a model turn. |
+| **Approvals** | **Decline requests** automatically declines requested command or file permissions. **Ask me** shows requests from implementation workers under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Read-only roles cannot receive an accepted permission through this control. |
+| **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. The app mention is offered to Ask and implementation workers, not independent reviewers or the blind tester. Some app workflows request interactive input or MCP elicitation that this client does not yet handle. Tool invocation has not been tested in a live turn. |
+| **Account** | Shows account-wide quota and usage data returned by App Server, not a precise cost for the selected run. **Unknown** means the endpoint did not supply a usable value. **Refresh** reads the catalog again without making a model turn. |
 
 The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions.
 
-**Ask me** is an approval response mode; it does not turn a read-only role into an unrestricted workspace. The worker, reviewer, and blind tester retain their role-specific workspaces and evidence gates. Before allowing a command, read its command, working directory, and reason in **Runtime**. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
+**Ask me** is an approval response mode for implementation workers. Reviewers and the blind tester remain read-only. An approval can expand a worker's default sandbox access, so inspect the command, working directory, requested permissions, and reason before allowing it. A worker may then act beyond its worktree; the separate candidate apply gate does not undo external effects of a command you approved. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
 
 ### Attach an image or text file
 
 In **Conversation**, click **Attach image or text file** under the request field. You can attach up to four files to one request. Supported images are PNG, JPEG, and WebP, up to 3 MB each. UTF-8 text files, including Markdown, code, CSV, JSON, and common configuration files, are accepted up to 256 KB each. The file names appear in the composer; click a name with **×** to omit it from the next request. A file is sent to each relevant Codex role once per role thread, then that thread retains it in context.
+
+The selected model must advertise image input for an image attachment; the service rejects an incompatible model before starting the live turn. General binary documents such as PDF are not accepted as direct attachments. Extract their text or convert relevant pages to a supported image before attaching them.
 
 Uploads are copied into the harness's private local data directory and kept so a paused run can resume with the same input. They are scoped to the registered project and are not copied into the Git repository. Mock records the chosen attachment IDs but does not send their contents to a model. Video and audio upload are not implemented.
 

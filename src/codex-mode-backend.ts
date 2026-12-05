@@ -165,7 +165,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       await server.initialize();
       const account = await server.request('account/read', { refreshToken: false });
       if (account?.account?.type !== 'chatgpt') throw new Error('ChatGPT account authentication required for this live smoke path');
-      if(options.model || options.effort){
+      if(options.model || options.effort || options.input?.some(item=>item.type==='localImage'||item.type==='image')){
         const catalog=await server.request('model/list',{limit:100});
         const models=Array.isArray(catalog?.data)?catalog.data:[];
         const selected=models.find((item:any)=>item.model===options.model) ??
@@ -173,6 +173,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
         if(!selected)throw new Error('selected model is unavailable');
         if(options.effort && !selected.supportedReasoningEfforts?.some(
           (item:any)=>item.reasoningEffort===options.effort))throw new Error('unsupported reasoning effort');
+        if(options.input?.some(item=>item.type==='localImage'||item.type==='image') &&
+          !selected.inputModalities?.includes('image'))throw new Error('selected model does not accept images');
       }
       if(options.appId){
         const installed=await server.request('app/installed',{});
@@ -195,7 +197,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     if (role !== 'worker' || (!this.mode2WorkerThreadId && !this.mode3WorkerThreadId) || !handoff.trim())
       throw new Error('worker handoff requires an existing idle worker thread');
     const thread = await this.server.request('thread/start', {
-      cwd: workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never'
+      cwd: workspacePath, sandbox: 'workspace-write', approvalPolicy: this.options.approvalPolicy??'never'
     });
     if (this.mode2WorkerThreadId) this.mode2WorkerThreadId = thread.thread.id;
     else this.mode3WorkerThreadId = thread.thread.id;
@@ -241,7 +243,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Project: ${input.projectPath}\nRecent conversation: ${JSON.stringify(input.history.slice(-8))}\n` +
       `Current message: ${input.message}`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never',
-      { outputSchema: conversationSchema });
+      { outputSchema: conversationSchema, allowApp:true });
     if (turn.status !== 'completed') throw new Error(`communicative turn ${turn.status}`);
     const parsed = finalJson(turn.messages);
     if (!parsed || typeof parsed !== 'object' || typeof (parsed as any).reply !== 'string' ||
@@ -390,7 +392,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   }
 
   async implementMode1(input: WorkerInput): Promise<WorkerReport> {
-    const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never' });
+    const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write',
+      approvalPolicy: this.options.approvalPolicy??'never' });
     this.lastThreadId = thread.thread.id;
     const prompt = `You are a Mode 1 implementation worker. Complete this ORIGINAL request in the assigned Git worktree, ` +
       `then check your own work. Do not use other workspaces or start a reviewer.\nTask ID: ${input.taskId}\n` +
@@ -406,7 +409,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Return contextRequests=[]; Mode 1 has no context-request loop.`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-      outputSchema: workerSchema
+      outputSchema: workerSchema, allowApp:true
     });
     if (turn.status !== 'completed') return { turnStatus: turn.status as WorkerReport['turnStatus'], complete: false,
       satisfactory: false, summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}` };
@@ -415,7 +418,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
 
   async implementMode2(input: Mode2WorkerInput) {
     if (!this.mode2WorkerThreadId) {
-      const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never' });
+      const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write',
+        approvalPolicy: this.options.approvalPolicy??'never' });
       this.mode2WorkerThreadId = thread.thread.id;
     }
     this.lastThreadId = this.mode2WorkerThreadId;
@@ -435,7 +439,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Otherwise return contextRequests=[].`;
     const turn = await this.server.turn(this.mode2WorkerThreadId!, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-      outputSchema: mode2WorkerSchema
+      outputSchema: mode2WorkerSchema, allowApp:true
     });
     if (turn.status !== 'completed') return { turnStatus: turn.status, complete: false, satisfactory: false,
       summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}`, approach: 'interrupted' };
@@ -484,7 +488,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
 
   private async mode3Worker(path: string) {
     if (!this.mode3WorkerThreadId) {
-      const thread = await this.server.request('thread/start', { cwd: path, sandbox: 'workspace-write', approvalPolicy: 'never' });
+      const thread = await this.server.request('thread/start', { cwd: path, sandbox: 'workspace-write',
+        approvalPolicy: this.options.approvalPolicy??'never' });
       this.mode3WorkerThreadId = thread.thread.id;
     }
     this.lastThreadId = this.mode3WorkerThreadId;
@@ -534,7 +539,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Return contextRequests=[] because this checkpoint already has an exploration phase.`;
     const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false,
-        excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema });
+        excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema, allowApp:true });
     if (turn.status !== 'completed') return { turnStatus: turn.status as WorkerReport['turnStatus'], complete: false,
       satisfactory: false, summary: `Mode 3 worker turn ${turn.status}`, checks: [], blocker: `turn ${turn.status}` };
     this.pendingWorkerHandoff = null;
