@@ -21,6 +21,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   let pauseDiscussion = false;
   let interruptBlocked:(()=>void)|null=null;
   let interruptImplementation:(()=>void)|null=null;
+  let implementationOpens=0;
   const { app } = await buildServer(store, 'test-secret', async () => ({
     readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [{ id:'short',
       usedPercent: pauseDiscussion ? 99 : 0, resetsAt: null, durationMins: 60 }], source: 'test' }), close: async () => {},
@@ -35,7 +36,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     await new Promise(resolve => setTimeout(resolve, 700));
     emit('mock.completed', { status: 'completed' });
     return { status: 'completed', text: 'complete' };
-  } }), async()=>({
+  } }), async()=>{implementationOpens++;return ({
     readQuota:async()=>({observedAt:new Date().toISOString(),source:'fixture',windows:[{id:'short',
       usedPercent:0,resetsAt:null,durationMins:60}]}),
     classify:async()=>await new Promise<never>((_resolve,reject)=>{
@@ -43,7 +44,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     }),
     interruptActiveTurns:async()=>{interruptImplementation?.();interruptImplementation=null;},
     close:async()=>{}
-  }) as unknown as CodexModeBackend);
+  }) as unknown as CodexModeBackend;});
   const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
     authorization: 'Bearer test-secret' };
   try {
@@ -144,8 +145,16 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     assert.equal((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
       .messages.filter((row:any)=>row.runId===blocking.runId && row.role==='assistant').length,0);
-    const liveTask=(await app.inject({method:'POST',url:'/api/runs',headers,
-      payload:{projectId,request:'Interrupt this fixture task',key:'interrupt-mode1',mode:1}})).json();
+    const livePayload={projectId,request:'Interrupt this fixture task',key:'interrupt-mode1',mode:1};
+    const [firstLive,secondLive]=await Promise.all([
+      app.inject({method:'POST',url:'/api/runs',headers,payload:livePayload}),
+      app.inject({method:'POST',url:'/api/runs',headers,payload:livePayload})]);
+    assert.equal(firstLive.statusCode,202);assert.equal(secondLive.statusCode,202);
+    const liveTask=firstLive.json();
+    assert.equal(secondLive.json().runId,liveTask.runId);
+    assert.equal(implementationOpens,1);
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{...livePayload,request:'Different task'}})).statusCode,409);
     await new Promise<void>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(new Error('implementation classifier did not start')),3000);
       const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
@@ -157,6 +166,8 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal(store.run(liveTask.runId).tasks[0].reasonCode,'user_interrupted');
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,payload:livePayload}))
+      .json().runId,liveTask.runId);
     const amendmentUrl=`/api/runs/${liveTask.runId}/amendments`;
     const amendment={id:'fixture-scope-one',content:'Add a second verification step.'};
     assert.equal((await app.inject({method:'POST',url:amendmentUrl,headers,

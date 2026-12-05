@@ -34,6 +34,7 @@ Date: 2026-12-05. **Milestone 8 is not complete.** This is the first tested vert
 - A browser fixture with 499 cached events rendered 17 event rows and 394 DOM nodes with the event panel open. Two successive mock tasks in one conversation retained separate run IDs and evidence. This checks virtualized DOM size and repeated launch, not concurrent browser runs or browser heap/CPU; the inspection surface did not expose a trustworthy heap measurement.
 - The agent inspector now shows persisted thread handoffs for the selected task and role, with source/destination session IDs, trigger and status. The API test inserts a synthetic handoff and verifies the inspection response. The runtime's actual handoff and blindness checks remain covered by Milestone 7 tests; this adds a factual terminal readout rather than another model call.
 - The browser and Store now import a dependency-free shared read-model type module for runs, conversations, events and inspection. The Store run return is checked against the shared run shape without narrowing its internal task fields. This catches compile-time drift but does not yet validate response JSON at runtime.
+- The local run-launch API now serializes requests with the same project/idempotency key through backend opening. A repeat after completion returns the existing run instead of replaying the controller, while changed request, mode, conversation or amendment origin conflicts are rejected. The service test sends two concurrent Mode 1 launches and verifies one backend opened and one run ID returned.
 
 ## Checks
 

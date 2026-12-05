@@ -54,6 +54,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   if (existsSync(join(dist, 'index.html')))
     await app.register(staticFiles, { root: join(dist, 'assets'), prefix: '/assets/' });
   const active = new Map<string, Promise<unknown>>();
+  const launching = new Map<string, Promise<void>>();
   const activeRuns = new Map<string, Promise<unknown>>();
   const activeDiscussions = new Map<string, DiscussionBackend>();
   const activeImplementations = new Map<string, CodexModeBackend>();
@@ -552,15 +553,33 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         .run(runId,input.sourceAmendmentId,new Date().toISOString());
     };
     const operation = `${input.projectId}:${input.key}`;
-    if (active.has(operation)) {
-      const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
-        .get(input.projectId, input.key) as { id: string } | undefined;
-      if (row && input.conversationId)
-        new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
-      if (row) try { linkOrigin(row.id); }
-        catch(error){return reply.code(409).send({error:String(error)});}
-      return reply.code(202).send({ runId: row?.id ?? null, active: true });
+    const existingRow=()=>store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(input.projectId,input.key) as {id:string}|undefined;
+    const validateExisting=(id:string)=>{
+      const prior=store.run(id), phase=input.mode==='mock'?'infrastructure_probe':`mode${input.mode}`;
+      if(prior.originalRequest!==input.request || prior.tasks[0]?.phase!==phase)
+        throw new Error('idempotency key reused with different task or mode');
+      const message=store.db.prepare('SELECT conversation_id AS conversationId FROM conversation_messages WHERE id=?')
+        .get(`task_${id}`) as {conversationId:string}|undefined;
+      if((message?.conversationId??undefined)!==input.conversationId)
+        throw new Error('idempotency key reused with different conversation');
+      const origin=store.db.prepare('SELECT amendment_id AS amendmentId FROM run_origins WHERE run_id=?')
+        .get(id) as {amendmentId:string}|undefined;
+      if((origin?.amendmentId??undefined)!==input.sourceAmendmentId)
+        throw new Error('idempotency key reused with different scope origin');
+    };
+    const pending=launching.get(operation);
+    if(pending)await pending;
+    const prior=existingRow();
+    if(prior) {
+      try {validateExisting(prior.id);}
+      catch(error){return reply.code(409).send({error:String(error)});}
+      return reply.code(202).send({runId:prior.id,active:activeRuns.has(prior.id)});
     }
+    if(pending)return reply.code(409).send({error:'prior launch did not create a run; retry with a new key'});
+    let releaseLaunch:()=>void=()=>{};
+    const launchGate=new Promise<void>(resolve=>{releaseLaunch=resolve;});
+    launching.set(operation,launchGate);
     let backend: CodexModeBackend | undefined;
     try {
       if (input.mode !== 'mock') backend = await openImplementation();
@@ -570,8 +589,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
         : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
         : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key, 4);
-      const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
-        .get(input.projectId, input.key) as { id: string } | undefined;
+      const row=existingRow();
       if (row && input.conversationId)
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
       if (row) linkOrigin(row.id);
@@ -584,9 +602,11 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       }).finally(async () => { active.delete(operation); if (row) {activeRuns.delete(row.id);
         activeImplementations.delete(row.id);activeMode4Leaves.delete(row.id);
         interruptRequests.delete(row.id);} await backend?.close(); });
+      launching.delete(operation);releaseLaunch();
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     } catch (error) {
-      await backend?.close();
+      try { await backend?.close(); }
+      finally { launching.delete(operation);releaseLaunch(); }
       return reply.code(500).send({ error: String(error) });
     }
   });
