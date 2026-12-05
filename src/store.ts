@@ -448,10 +448,10 @@ export class Store {
     });
   }
   resumeReadyTask(taskId: string) {
-    const row = this.db.prepare(`SELECT * FROM human_requests WHERE task_id=? AND status='answered'
+    const row = this.db.prepare(`SELECT * FROM human_requests WHERE task_id=?
       ORDER BY rowid DESC LIMIT 1`).get(taskId) as any;
     const task = this.task(taskId);
-    if (!row || task.state !== 'AWAITING_USER' || row.resume_state !== 'READY')
+    if (!row || row.status !== 'answered' || task.state !== 'AWAITING_USER' || row.resume_state !== 'READY')
       throw new Error('task requires workflow-specific resume at a safe checkpoint');
     if (this.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(taskId))
       throw new Error('active invocation prevents resume');

@@ -76,6 +76,31 @@ test('worker thread recycles at a safe rejected-review checkpoint without resett
   } finally { store.close(); f.cleanup(); }
 });
 
+test('answered Mode 2 pause resumes on the same task and preserves reviewer findings across restart', async () => {
+  const f = fixture({ maxRetries: 1 });
+  let store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const first = new MockMode2Backend([{ content: 'wrong-1\n' }, { content: 'wrong-2\n' }],
+      [input => review(input, false), input => review(input, false)]);
+    const paused = await new Mode2Controller(store, first).run(project, 'Set correct value', 'resume');
+    assert.equal(paused.tasks[0].state, 'AWAITING_USER');
+    const request = store.db.prepare("SELECT id FROM human_requests WHERE task_id=? AND status='pending'")
+      .get(paused.tasks[0].id) as { id: string };
+    store.answerUser(request.id, 'Use the exact value correct.');
+    store.close();
+    store = new Store(loadConfig({ dataDir: f.dataDir, maxRetries: 3 }));
+    const second = new MockMode2Backend([{ content: 'correct\n' }],
+      [input => review(input, true, [], ['value'])]);
+    const resumed = await new Mode2Controller(store, second).resume(paused.id);
+    assert.equal(resumed.state, 'SATISFIED');
+    assert.equal(resumed.tasks[0].id, paused.tasks[0].id);
+    assert.equal(second.reviewInputs[0].round, 3);
+    assert.equal(store.openFindings(resumed.tasks[0].id).length, 0);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM review_rounds WHERE task_id=?').get(resumed.tasks[0].id) as any).n, 3);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('reported approval cannot hide an unresolved finding or a failed check', async () => {
   const f = fixture({ maxRetries: 1 }); const store = new Store(f.config);
   try {

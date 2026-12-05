@@ -161,4 +161,94 @@ export class Mode2Controller {
       throw error;
     }
   }
+
+  async resume(runId: string, onStagnation?: StagnationAdvice) {
+    const run = this.store.run(runId), projectId = run.projectId, request = run.originalRequest;
+    const task = run.tasks[0], taskId = task.id;
+    if (task.phase !== 'mode2' || task.state !== 'AWAITING_USER' || task.selectedMode !== 2 || !task.workspacePath)
+      throw new Error('Mode 2 resume requires a paused, routed task with a workspace');
+    const response = this.store.db.prepare(`SELECT answer,resume_state,status FROM human_requests WHERE task_id=?
+      ORDER BY rowid DESC LIMIT 1`).get(taskId) as any;
+    if (!response || response.status !== 'answered' || !['RUNNING','VERIFYING'].includes(response.resume_state))
+      throw new Error('Mode 2 resume requires an answer to the current pause');
+    if (this.store.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(taskId))
+      throw new Error('uncertain active invocation prevents resume');
+    if (git(task.workspacePath, 'status', '--porcelain')) throw new Error('dirty workspace requires reconciliation before resume');
+    if (task.candidateCommit && git(task.workspacePath, 'rev-parse', 'HEAD') !== task.candidateCommit)
+      throw new Error('workspace candidate differs from persisted commit');
+    const decision = this.store.routing(taskId).decision;
+    const lastRound = this.store.db.prepare(`SELECT round,signature FROM review_rounds WHERE task_id=?
+      ORDER BY round DESC LIMIT 1`).get(taskId) as { round: number; signature: string } | undefined;
+    const blockedRound = this.store.db.prepare(`SELECT metadata_json FROM checkpoints WHERE task_id=?
+      AND phase='worker_blocked' ORDER BY rowid DESC LIMIT 1`).get(taskId) as { metadata_json: string } | undefined;
+    let round = Math.max(lastRound?.round ?? 0, blockedRound ? JSON.parse(blockedRound.metadata_json).round : 0) + 1;
+    let previousSignature: string | null = lastRound?.signature ?? null;
+    let guidance: string | null = response.answer;
+    this.store.checkpoint(taskId, 'mode2_resuming', { round, priorCandidate: task.candidateCommit });
+    this.store.transition(taskId, 'AWAITING_USER', 'RUNNING');
+    let invocationId: string | null = null;
+    try {
+      while (true) {
+        const openBefore = this.store.openFindings(taskId);
+        invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
+        const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: task.workspacePath,
+          acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
+          round, openFindings: openBefore, continuationGuidance: guidance });
+        this.captureTelemetry(projectId, runId, taskId, invocationId);
+        const worker = validateMode2WorkerReport(rawWorker);
+        this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
+        if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
+          this.store.checkpoint(taskId, 'worker_blocked', { round, worker });
+          this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
+          return this.store.run(runId);
+        }
+        const { commit, fingerprint } = this.commitCandidate(task.workspacePath, runId, round, { ...worker, taskId });
+        this.store.setCandidateCommit(taskId, commit);
+        this.store.recordMode2WorkerEvidence(taskId, commit, { worker, fingerprint });
+        this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+        const snapshot = this.snapshot(task.workspacePath, runId, round, commit);
+        invocationId = this.store.recordInvocation(taskId, 'reviewer', 'mode2', 'running');
+        const rawReview = await this.backend.reviewMode2({ taskId, request, candidateCommit: commit,
+          snapshotPath: snapshot, acceptanceCriteria: decision.acceptanceCriteria,
+          artifactRefs: decision.artifactRefs, openFindings: openBefore, round });
+        this.captureTelemetry(projectId, runId, taskId, invocationId);
+        const review = validateReviewReport(rawReview, commit), reviewerInvocationId = invocationId;
+        this.store.finishInvocation(invocationId, review.turnStatus); invocationId = null;
+        if (review.turnStatus !== 'completed') throw new Error('Mode 2 resumed reviewer did not complete');
+        const verdict = this.store.recordReview(taskId, commit, reviewerInvocationId, review);
+        this.store.checkpoint(taskId, 'review_round', { round, candidateCommit: commit,
+          effectiveApproved: verdict.effectiveApproved, openFindingIds: verdict.open.map(f => f.id), signature: verdict.signature });
+        if (verdict.effectiveApproved) {
+          this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode2_completed');
+          return this.store.run(runId);
+        }
+        const counter = this.store.incrementCounter(taskId, 'repair', previousSignature !== verdict.signature,
+          previousSignature === verdict.signature ? 'no_progress' : null);
+        if (counter.retryCount >= this.store.config.maxRetries || counter.noProgressCount >= this.store.config.noProgressThreshold) {
+          const advice = counter.noProgressCount >= this.store.config.noProgressThreshold ?
+            await onStagnation?.({ taskId, openFindings: verdict.open, retryCount: counter.retryCount,
+              noProgressCount: counter.noProgressCount,
+              remainingContinuations: this.store.config.maxStagnationContinuations - counter.continuationCount }) : undefined;
+          if (!advice || advice.action !== 'continue' || !advice.guidance.trim() ||
+            counter.retryCount >= this.store.config.maxRetries) {
+            this.store.requestUser(taskId, 'Mode 2 resumed repair still has unresolved findings or exhausted budget.');
+            this.store.transition(taskId, 'VERIFYING', 'AWAITING_USER',
+              counter.retryCount >= this.store.config.maxRetries ? 'retry_limit' : 'no_progress');
+            return this.store.run(runId);
+          }
+          this.store.grantContinuation(taskId, 'repair'); guidance = advice.guidance;
+        } else guidance = null;
+        previousSignature = verdict.signature;
+        await new HandoffService(this.store).recycleWorkerIfNeeded(taskId, task.workspacePath, this.backend);
+        this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
+        round++;
+      }
+    } catch (error) {
+      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      const state = this.store.task(taskId).state;
+      if (state === 'RUNNING' || state === 'VERIFYING') this.store.transition(taskId, state, 'FAILED', 'invalid_result');
+      this.store.appendEvent(projectId, runId, taskId, 'mode2.resume_error', 'engine', { message: String(error) });
+      throw error;
+    }
+  }
 }

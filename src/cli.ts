@@ -20,7 +20,7 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|mode3-run|mode4-run|status|events|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|mode2-resume|mode3-run|mode4-run|status|events|human-requests|respond|artifact> [options]');
   const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
   if (command === 'mode3-run') {
     if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
@@ -69,6 +69,12 @@ async function main() {
         ], defaultMode2Decision) : await CodexModeBackend.open();
       try { console.log(JSON.stringify(await new Mode2Controller(store, backend).run(projectId, request, key, override), null, 2)); }
       finally { if (backend instanceof CodexModeBackend) await backend.close(); }
+    } else if (command === 'mode2-resume') {
+      const runId = option('--run');
+      if (!runId || !process.argv.includes('--live')) throw new Error('mode2-resume requires --live and --run');
+      const backend = await CodexModeBackend.open();
+      try { console.log(JSON.stringify(await new Mode2Controller(store, backend).resume(runId), null, 2)); }
+      finally { await backend.close(); }
     } else if (command === 'mode3-run') {
       const repo = option('--repo'), promptFile = option('--prompt-file'), key = option('--key');
       if (!repo || !promptFile || !key || !process.argv.includes('--live'))
@@ -97,6 +103,15 @@ async function main() {
       const after = Number(option('--after') ?? '0');
       if (!Number.isSafeInteger(after) || after < 0) throw new Error('--after must be a nonnegative integer');
       console.log(JSON.stringify(store.eventsAfter(projectId, after), null, 2));
+    } else if (command === 'human-requests') {
+      const runId = option('--run'); if (!runId) throw new Error('--run required');
+      store.run(runId);
+      console.log(JSON.stringify(store.db.prepare(`SELECT h.id,h.task_id,h.status,h.question,h.options_json,h.recommendation
+        FROM human_requests h JOIN tasks t ON t.id=h.task_id WHERE t.run_id=? ORDER BY h.rowid`).all(runId), null, 2));
+    } else if (command === 'respond') {
+      const requestId = option('--request'), answer = option('--answer');
+      if (!requestId || !answer) throw new Error('--request and --answer required');
+      console.log(JSON.stringify({ taskId: store.answerUser(requestId, answer) }));
     } else if (command === 'artifact') {
       const projectId = option('--project'), file = option('--file'), title = option('--title');
       if (!projectId || !file || !title) throw new Error('--project, --file and --title required');

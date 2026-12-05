@@ -25,6 +25,9 @@ test('human response is durable, idempotent and only ready-stage resume is gener
     assert.throws(() => store.answerUser(requestId, 'stop'), /differently/);
     assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM human_answers').get() as any).n, 1);
     assert.equal(store.resumeReadyTask(task).state, 'READY');
+    store.requestUser(task, 'Second decision');
+    store.transition(task, 'READY', 'AWAITING_USER');
+    assert.throws(() => store.resumeReadyTask(task), /workflow-specific/);
     assert.equal((store.db.prepare('SELECT options_json FROM human_requests WHERE id=?').get(requestId) as any).options_json,
       '["current commit","stop"]');
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
