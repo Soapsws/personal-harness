@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 12) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 13) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -265,6 +265,15 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS handoff_task_role ON thread_handoffs(task_id,role,created_at);
       PRAGMA user_version = 12;
+    `);
+    if (version < 13) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS maintenance_schedules (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), namespace TEXT NOT NULL,
+        interval_ms INTEGER NOT NULL, max_batch INTEGER NOT NULL, next_at TEXT NOT NULL,
+        enabled INTEGER NOT NULL, last_batch_id TEXT REFERENCES maintenance_batches(id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS maintenance_schedule_scope ON maintenance_schedules(project_id,namespace);
+      PRAGMA user_version = 13;
     `);
   }
 

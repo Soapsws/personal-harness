@@ -1,6 +1,6 @@
 # Milestone 7 working checkpoint: memory and resource services
 
-Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 12 migrates earlier state in place.
+Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 13 migrates earlier state in place.
 
 ## Implemented and tested
 
@@ -17,6 +17,7 @@ Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milest
 - Mode 3 can resume an answered pause in the final blind-search stage on the same task. It requires all planned checkpoints approved for the current clean candidate, restores persisted tests, outcomes, search round and energy without resetting them, verifies test-source hashes, and reruns the blind read-isolation canary before another adversary turn. `mode3-resume --live --run` exposes this narrow path. Partial checkpoint repair and uncertain in-flight turns still require explicit reconciliation.
 - Quota samples now form one account-level envelope across runs in the same supervisor. Modes 1–3 sample and check admission before each model turn, persist each decision, and pause on a fresh quota-reserve or wall-clock stop. Missing and stale samples follow the configured conservative policy. Passing-test energy credits are capped per independent review batch on the same candidate, with objective deduplication retained across batches.
 - Mode 3's blind tester and code-aware reviewer now have separate threshold-triggered thread replacement at safe turn boundaries. The blind replacement occurs inside its existing sandboxed App Server, starts from the sealed baseline and receives only a baseline-scoped handoff. The reviewer receives the code-aware snapshot. Mock integration verifies both replacements and durable lineage; live replacement is still unverified.
+- Janitor schedules now persist due time, scope and batch limit. A stateless due-runner takes a bounded proposal callback, applies versioned maintenance, and retries an unfinished batch before requesting fresh proposals. It recognizes a resource version published just before the action status was recorded. The long-running service still needs to invoke the due-runner; this is not yet an autonomous refresh agent.
 
 `pnpm test`: 66/66 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing, independent ranking flags, playbook/evaluation partition isolation, stateless maintenance and stale publication, shared quota admission and reserve, durable human answers, Mode 4 reuse after context timeout, separate Mode 3 role handoffs, a same-task Mode 2 repair resumed across restart, and same-task Mode 3 final search resume with isolation and energy preservation.
 

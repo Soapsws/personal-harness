@@ -10,7 +10,7 @@ import { MemoryService } from '../src/memory.ts';
 import { ExperienceService, PlaybookService } from '../src/learning.ts';
 import { JanitorService, type MaintenanceProposal } from '../src/janitor.ts';
 
-test('stateless janitor maintains derived artifacts, experience summaries and playbook versions without rewriting sources', () => {
+test('stateless janitor maintains derived artifacts, experience summaries and playbook versions without rewriting sources', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-janitor-')), repo = join(root, 'repo'); mkdirSync(repo);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
@@ -54,5 +54,27 @@ test('stateless janitor maintains derived artifacts, experience summaries and pl
     const invalid = janitor.runBatch(project, 'development', [{ ...artifactProposal, id: user.id }]);
     assert.equal(invalid.status, 'failed');
     assert.equal(store.artifact({ id: derived.id, version: 2 }).content, 'updated derived summary');
+    const scheduleId = janitor.schedule(project, 'development', 60_000, 1, '2000-01-01T00:00:00.000Z');
+    let proposed = 0;
+    const due = await janitor.runDue(new Date(), async input => {
+      proposed++;
+      assert.equal(input.maxBatch, 1);
+      assert.equal(input.candidates.experience.length, 1);
+      return [{ kind: 'experience', action: 'summarize', sourceTaskIds: [task], expectedVersion: 1,
+        summary: 'Updated failed login review' }];
+    });
+    assert.equal(due[0].scheduleId, scheduleId);
+    assert.equal(due[0].status, 'completed');
+    assert.deepEqual(await janitor.runDue(new Date(), async () => { proposed++; return []; }), []);
+    assert.equal(proposed, 1);
+    assert.equal((store.db.prepare('SELECT MAX(version) AS n FROM experience_summaries').get() as any).n, 2);
+    store.db.prepare("UPDATE maintenance_batches SET status='running' WHERE id=?").run(due[0].batchId);
+    store.db.prepare("UPDATE maintenance_actions SET status='pending' WHERE batch_id=?").run(due[0].batchId);
+    janitor.schedule(project, 'development', 60_000, 1, '2000-01-01T00:00:00.000Z');
+    const recovered = await janitor.runDue(new Date(), async () => {
+      throw new Error('recovery must reuse the unfinished proposal');
+    });
+    assert.equal(recovered[0].status, 'completed');
+    assert.equal((store.db.prepare('SELECT MAX(version) AS n FROM experience_summaries').get() as any).n, 2);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });

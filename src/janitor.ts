@@ -81,6 +81,28 @@ export class JanitorService {
       return { id: old.id, version };
     });
   }
+  private alreadyApplied(projectId: string, scope: string, proposal: MaintenanceProposal) {
+    const version = proposal.expectedVersion + 1;
+    if (proposal.kind === 'artifact') {
+      const row = this.store.db.prepare(`SELECT v.content_hash,v.summary,m.origin_kind FROM artifact_versions v
+        JOIN artifact_metadata m ON m.artifact_id=v.artifact_id AND m.version=v.version
+        JOIN artifacts a ON a.id=v.artifact_id WHERE a.project_id=? AND v.artifact_id=? AND v.version=?`)
+        .get(projectId, proposal.id, version) as any;
+      return !!row && row.origin_kind === 'agent' && row.summary === proposal.summary &&
+        row.content_hash === createHash('sha256').update(proposal.content).digest('hex');
+    }
+    if (proposal.kind === 'experience') {
+      const id = hash([projectId, scope, [...new Set(proposal.sourceTaskIds)].sort()]);
+      const row = this.store.db.prepare('SELECT summary,source_ids_json FROM experience_summaries WHERE id=? AND version=?')
+        .get(id, version) as any;
+      return !!row && row.summary === proposal.summary &&
+        row.source_ids_json === JSON.stringify([...new Set(proposal.sourceTaskIds)].sort());
+    }
+    const row = this.store.db.prepare('SELECT status,strategy FROM playbook_entries WHERE id=? AND version=? AND project_id=? AND namespace=?')
+      .get(proposal.id, version, projectId, scope) as any;
+    return !!row && (proposal.action === 'archive' ? row.status === 'archived' :
+      row.strategy === proposal.strategy);
+  }
   runBatch(projectId: string, scope: string, proposals: MaintenanceProposal[]) {
     this.store.projectPath(projectId);
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(scope) || !Array.isArray(proposals) || !proposals.length ||
@@ -96,7 +118,11 @@ export class JanitorService {
       const state = this.store.db.prepare('SELECT status FROM maintenance_actions WHERE id=?').get(actionId) as any;
       if (state.status === 'applied') continue;
       try {
-        const ref = this.apply(projectId, scope, proposal);
+        const ref = this.alreadyApplied(projectId, scope, proposal)
+          ? { id: proposal.kind === 'experience' ? hash([projectId, scope,
+            [...new Set(proposal.sourceTaskIds)].sort()]) : proposal.id,
+            version: proposal.expectedVersion + 1 }
+          : this.apply(projectId, scope, proposal);
         this.store.db.prepare("UPDATE maintenance_actions SET status='applied',result_version=?,evidence_json=? WHERE id=?")
           .run(ref.version, JSON.stringify({ ref }), actionId);
       } catch (error) {
@@ -109,5 +135,45 @@ export class JanitorService {
     this.store.db.prepare('UPDATE maintenance_batches SET status=?,completed_at=? WHERE id=?')
       .run(failed ? 'failed' : 'completed', now(), id);
     return { id, status: failed ? 'failed' : 'completed', actions: this.store.db.prepare('SELECT * FROM maintenance_actions WHERE batch_id=? ORDER BY rowid').all(id) };
+  }
+  schedule(projectId: string, scope: string, intervalMs: number, maxBatch: number,
+    firstAt = new Date().toISOString()) {
+    this.store.projectPath(projectId);
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(scope) || !Number.isInteger(intervalMs) || intervalMs < 60_000 ||
+      !Number.isInteger(maxBatch) || maxBatch < 1 || maxBatch > this.store.config.janitorMaxBatch ||
+      !Number.isFinite(Date.parse(firstAt))) throw new Error('invalid janitor schedule');
+    const id = hash([projectId, scope]);
+    this.store.db.prepare(`INSERT INTO maintenance_schedules VALUES (?,?,?,?,?,?,1,NULL)
+      ON CONFLICT(id) DO UPDATE SET interval_ms=excluded.interval_ms,max_batch=excluded.max_batch,
+      next_at=excluded.next_at,enabled=1`).run(id, projectId, scope, intervalMs, maxBatch, firstAt);
+    return id;
+  }
+  disableSchedule(projectId: string, scope: string) {
+    this.store.db.prepare('UPDATE maintenance_schedules SET enabled=0 WHERE project_id=? AND namespace=?')
+      .run(projectId, scope);
+  }
+  async runDue(at: Date, propose: (input: { projectId: string; scope: string; maxBatch: number;
+    candidates: ReturnType<JanitorService['candidates']> }) => Promise<MaintenanceProposal[]>) {
+    if (!Number.isFinite(at.getTime())) throw new Error('invalid janitor clock');
+    const due = this.store.db.prepare(`SELECT * FROM maintenance_schedules WHERE enabled=1 AND next_at<=?
+      ORDER BY next_at,id`).all(at.toISOString()) as any[];
+    const results: Array<{ scheduleId: string; batchId: string | null; status: string }> = [];
+    for (const schedule of due) {
+      const unfinished = this.store.db.prepare(`SELECT * FROM maintenance_batches WHERE project_id=? AND namespace=?
+        AND status='running' ORDER BY created_at LIMIT 1`).get(schedule.project_id, schedule.namespace) as any;
+      let proposals: MaintenanceProposal[];
+      if (unfinished) proposals = JSON.parse(unfinished.input_json);
+      else proposals = await propose({ projectId: schedule.project_id, scope: schedule.namespace,
+        maxBatch: schedule.max_batch, candidates: this.candidates(schedule.project_id, schedule.namespace,
+          schedule.max_batch) });
+      if (!Array.isArray(proposals) || proposals.length > schedule.max_batch)
+        throw new Error('janitor agent exceeded scheduled batch limit');
+      const batch = proposals.length ? this.runBatch(schedule.project_id, schedule.namespace, proposals) : null;
+      const next = new Date(Math.max(Date.parse(schedule.next_at), at.getTime()) + schedule.interval_ms).toISOString();
+      this.store.db.prepare('UPDATE maintenance_schedules SET next_at=?,last_batch_id=? WHERE id=?')
+        .run(next, batch?.id ?? schedule.last_batch_id, schedule.id);
+      results.push({ scheduleId: schedule.id, batchId: batch?.id ?? null, status: batch?.status ?? 'empty' });
+    }
+    return results;
   }
 }
