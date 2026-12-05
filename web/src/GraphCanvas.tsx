@@ -20,7 +20,7 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
   useEffect(()=>setCollapsed(new Set()),[runId]);
   const scheduleFit=useCallback(()=>{cancelAnimationFrame(fitFrame.current);
     fitFrame.current=requestAnimationFrame(()=>{fitFrame.current=requestAnimationFrame(()=>{
-      void flow.current?.fitView({duration:0});});});},[]);
+      void flow.current?.fitView({duration:0,maxZoom:0.9});});});},[]);
   useEffect(()=>{if(!container.current)return;
     const observer=new ResizeObserver(scheduleFit);observer.observe(container.current);
     return()=>{observer.disconnect();cancelAnimationFrame(fitFrame.current);};},[scheduleFit]);
@@ -44,21 +44,21 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
       const layerIndex=new Map<number,number>();
       const nodes:Node[]=visible.map(item=>{const layer=depths.get(item.nodeKey)??0;
         const index=layerIndex.get(layer)??0;layerIndex.set(layer,index+1);return {id:item.nodeKey,
-        position:{x:260+layer*260,y:40+index*130},
+        position:{x:220+layer*220,y:30+index*92},
         data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}${collapsed.has(item.nodeKey)?' · collapsed':''}`},
         className:`graph-node ${item.state.toLowerCase()} ${selectedKey===item.nodeKey?'selected':''}`};});
       const edges:Edge[]=visible.flatMap(item=>dependencies(item).filter(dep=>byKey.has(dep)&&!hidden.has(dep)).map(dep=>({
         id:`dependency:${dep}:${item.nodeKey}`,source:dep,target:item.nodeKey,type:'smoothstep',
-        style:{stroke:'#5ac1ca',strokeWidth:2}})));
+        style:{stroke:'#54c9b5',strokeWidth:1.5}})));
       if(runId){const rootId=`run:${runId}`;nodes.unshift({id:rootId,position:{x:20,y:40},
         data:{label:`Run ${runId.slice(0,8)} · ${runState??'unknown'}`},className:'graph-node graph-root'});
         for(const item of visible)if(!dependencies(item).some(dep=>byKey.has(dep)&&!hidden.has(dep)))edges.push({
           id:`hierarchy:${item.nodeKey}`,source:rootId,target:item.nodeKey,type:'smoothstep',
-          style:{stroke:'#829bab',strokeDasharray:'5 4'}});}
+          style:{stroke:'#718b83',strokeDasharray:'4 4'}});}
       return {nodes,edges};
     }
     const nodes:Node[]=tasks.map((task,index)=>({id:task.id,
-      position:{x:30+(index%3)*220,y:40+Math.floor(index/3)*130},
+      position:{x:20+(index%3)*200,y:30+Math.floor(index/3)*92},
       data:{label:`${task.phase} · ${task.state}`},
       className:`graph-node ${task.state.toLowerCase()} ${selectedKey===task.id?'selected':''}`}));
     const edges:Edge[]=tasks.filter(task=>task.parentId).map(task=>({
@@ -74,6 +74,6 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
     <ReactFlow nodes={nodes} edges={edges} fitView
     onInit={instance=>{flow.current=instance;scheduleFit();}}
     nodesDraggable={false} nodesConnectable={false} onNodeClick={(_,node)=>onSelect(node.id)}>
-    <FitMeasuredNodes scheduleFit={scheduleFit}/><Background color="#223347" gap={20}/><Controls/></ReactFlow></div>:
+    <FitMeasuredNodes scheduleFit={scheduleFit}/><Background color="#1d3934" gap={20}/><Controls/></ReactFlow></div>:
     <div className="empty">Select a run to view its execution graph.</div>;
 }

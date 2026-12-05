@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { create } from 'zustand';
+import logo from '../../assets/personal-harness-mark.png';
 import type { ApiRun as Run, ApiConversation as Conversation, ApiConversationSummary as ConversationSummary, ApiEvent as Event,
   ApiInspection as Inspection } from '../../src/shared-api.ts';
 import { isApiEvent } from '../../src/shared-api.ts';
@@ -530,7 +531,7 @@ const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph:
 const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
   events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
   memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
-const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v1':'personal-harness-layout-v1';
+const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v4':'personal-harness-layout-v4';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
@@ -555,8 +556,12 @@ export function App() {
         dock.addPanel({id:'projects',component:'projects',title:labels.projects});
         dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation,position:{referencePanel:'projects',direction:'right'}});
         dock.addPanel({id:'graph',component:'graph',title:labels.graph,position:{referencePanel:'conversation',direction:'right'}});
-        dock.addPanel({id:'events',component:'events',title:labels.events,position:{referencePanel:'conversation',direction:'below'}});
-        dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,position:{referencePanel:'graph',direction:'below'}});
+        dock.addPanel({id:'events',component:'events',title:labels.events,initialHeight:300,position:{referencePanel:'conversation',direction:'below'}});
+        dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,initialHeight:300,position:{referencePanel:'graph',direction:'below'}});
+        requestAnimationFrame(()=>{
+          dock.getPanel('projects')?.group.api.setSize({width:220});
+          dock.getPanel('graph')?.group.api.setSize({width:Math.min(410,Math.max(280,window.innerWidth*.31))});
+        });
       }
       setVisible(dock.panels.map(panel=>panel.id));
     }catch(error){dock.clear();dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation});
@@ -586,7 +591,7 @@ export function App() {
     else if(api.activePanel)api.maximizeGroup(api.activePanel);};
   const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
   const reset = () => { localStorage.removeItem(layoutKey(compact));if(api)restore(api,compact,true); };
-  return <div className="app"><header className="topbar"><div className="brand"><span className="mark">◇</span><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
+  return <div className="app"><header className="topbar"><div className="brand"><img className="mark" src={logo} alt=""/><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
     <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
     <button className="subtle" disabled={!activePanelId} onClick={maximize}>{maximized?'Restore panel':'Maximize panel'}</button>
     <button className="subtle" onClick={switchLayout}>{compact?'Workstation':'Compact'}</button>
