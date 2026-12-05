@@ -1,4 +1,4 @@
-import { CodexModeBackend } from './codex-mode-backend.ts';
+import { CodexModeBackend, type CodexBackendOptions } from './codex-mode-backend.ts';
 import { Mode1Controller } from './mode1-controller.ts';
 import { Mode2Controller } from './mode2-controller.ts';
 import { Mode3Controller } from './mode3-controller.ts';
@@ -10,13 +10,14 @@ export class Mode4CodexLeaves implements Mode4LeafExecutor {
   readonly store: Store;
   private stopping=false;
   private readonly active=new Set<CodexModeBackend>();
-  constructor(store: Store) { this.store = store; }
+  private options:CodexBackendOptions;
+  constructor(store: Store, options:CodexBackendOptions = {}) { this.store = store; this.options=options; }
   async interruptActiveTurns() {
     this.stopping=true;
     await Promise.allSettled([...this.active].map(backend=>backend.interruptActiveTurns()));
   }
   async execute(input: Parameters<Mode4LeafExecutor['execute']>[0]) {
-    const live = await CodexModeBackend.open();
+    const live = await CodexModeBackend.open(this.options);
     this.active.add(live);
     try {
       if(this.stopping)await live.interruptActiveTurns();

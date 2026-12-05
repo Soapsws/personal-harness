@@ -11,7 +11,15 @@ const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
 
-type Project = { id: string; repoPath: string; createdAt: string };
+type Project = { id: string; repoPath: string; createdAt: string;folderId:string|null;
+  displayName:string|null;instructions:string|null };
+type Folder={id:string;name:string;parentId:string|null;kind:'projects'|'conversations';projectId:string|null};
+type Attachment={id:string;name:string;mime:string;size:number};
+type Capabilities={models:Array<{model:string;displayName?:string;isDefault?:boolean;
+  supportedReasoningEfforts?:Array<{reasoningEffort:string}>}>;
+  apps:Array<{id:string;name:string;callable:boolean}>;rateLimits:any;usage:any;
+  errors:Record<string,string>};
+type Approval={id:string;runId:string;method:string;params:Record<string,unknown>;createdAt:string};
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
@@ -19,6 +27,9 @@ type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;st
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
+  model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
+  attachments:Attachment[];capabilities:Capabilities|null;approvals:Approval[];
+  projectFolders:Folder[];conversationFolders:Folder[];
   conversations:ConversationSummary[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
@@ -27,6 +38,8 @@ const useView = create<View>((set) => ({ projectId: localStorage.getItem('harnes
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
   draft:'',draftSourceAmendmentId:null,executionMode:'mock',composerBusy:false,
+  model:'',effort:'',approvalPolicy:'never',appId:'',attachments:[],capabilities:null,approvals:[],
+  projectFolders:[],conversationFolders:[],
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
@@ -68,6 +81,21 @@ const loadProjects = async () => {const projects=await request<Project[]>('/api/
     state.set({projects,projectId:projects.length===1?projects[0].id:null,
       runId:null,conversationId:null,error:null});
   else state.set({projects});};
+const loadFolders=async(projectId:string|null)=>{
+  const projectFolders=await request<Folder[]>('/api/folders?kind=projects');
+  if(projectId){const conversationFolders=await request<Folder[]>(
+    `/api/folders?kind=conversations&projectId=${encodeURIComponent(projectId)}`);
+    if(useView.getState().projectId===projectId)useView.getState().set({projectFolders,conversationFolders});
+  }else useView.getState().set({projectFolders,conversationFolders:[]});
+};
+const loadCapabilities=async()=>{
+  const capabilities=await request<Capabilities>('/api/codex/capabilities');
+  useView.getState().set({capabilities});
+};
+const loadApprovals=async()=>{
+  const approvals=await request<Approval[]>('/api/approvals');
+  useView.getState().set({approvals});
+};
 const loadRuns = async (projectId: string) => {const raw=await request<unknown>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
   if(!Array.isArray(raw) || !raw.every(isApiRun) || raw.some(run=>run.projectId!==projectId))
     throw new Error('invalid project run list');
@@ -113,7 +141,14 @@ const loadApplyPreview = async (runId:string) => {const applyPreview=await reque
 
 function useConnection() {
   const projectId = useView(v => v.projectId), runId = useView(v => v.runId), conversationId=useView(v=>v.conversationId);
-  useEffect(() => { void loadProjects().catch(error => useView.getState().set({ error: String(error) })); }, []);
+  useEffect(() => { void loadProjects().catch(error => useView.getState().set({ error: String(error) }));
+    void loadCapabilities().catch(()=>{});
+    void loadApprovals().catch(()=>{});
+    const timer=window.setInterval(()=>void loadApprovals().catch(()=>{}),1500);
+    return()=>window.clearInterval(timer);
+  }, []);
+  useEffect(()=>{void loadFolders(projectId).catch(error=>useView.getState().set({error:String(error)}));
+    useView.getState().set({attachments:[]});},[projectId]);
   useEffect(() => {
     if (!projectId) return;
     let closed = false, socket: WebSocket | undefined, refresh: number | undefined;
@@ -170,8 +205,17 @@ function useConnection() {
 function ProjectPanel() {
   const projects = useView(v => v.projects), projectId = useView(v => v.projectId), runs = useView(v => v.runs);
   const conversations=useView(v=>v.conversations),conversationId=useView(v=>v.conversationId);
+  const projectFolders=useView(v=>v.projectFolders),conversationFolders=useView(v=>v.conversationFolders);
   const runId = useView(v => v.runId), set = useView(v => v.set);
   const [path, setPath] = useState('');
+  const [newProjectFolder,setNewProjectFolder]=useState(''),[newConversationFolder,setNewConversationFolder]=useState('');
+  const [projectName,setProjectName]=useState(''),[projectInstructions,setProjectInstructions]=useState('');
+  const [conversationTitle,setConversationTitle]=useState('');
+  const selectedProject=projects.find(project=>project.id===projectId);
+  useEffect(()=>{setProjectName(selectedProject?.displayName??'');
+    setProjectInstructions(selectedProject?.instructions??'');},[projectId,selectedProject?.displayName,selectedProject?.instructions]);
+  useEffect(()=>setConversationTitle(conversations.find(item=>item.id===conversationId)?.title??''),
+    [conversationId,conversations]);
   const register = async () => {
     try { const row = await request<{projectId:string}>('/api/projects', { method: 'POST', body: JSON.stringify({repoPath:path}) });
       await loadProjects(); set({ projectId: row.projectId, runId: null, conversationId:null }); setPath(''); }
@@ -180,15 +224,72 @@ function ProjectPanel() {
   const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
     method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
+  const createFolder=async(kind:'projects'|'conversations',name:string)=>{
+    try {await request('/api/folders',{method:'POST',body:JSON.stringify({kind,name,
+      ...(kind==='conversations'?{projectId}:{})})});await loadFolders(projectId);
+      if(kind==='projects')setNewProjectFolder('');else setNewConversationFolder('');
+    }catch(error){set({error:String(error)});}
+  };
+  const saveProject=async(folderId:string|null=selectedProject?.folderId??null)=>{
+    if(!projectId)return;
+    try {await request(`/api/projects/${encodeURIComponent(projectId)}/organization`,{
+      method:'PATCH',body:JSON.stringify({folderId,displayName:projectName.trim()||null,
+        instructions:projectInstructions})});await loadProjects();}
+    catch(error){set({error:String(error)});}
+  };
+  const moveConversation=async(id:string,folderId:string|null)=>{
+    try{await request(`/api/conversations/${encodeURIComponent(id)}/organization`,{
+      method:'PATCH',body:JSON.stringify({folderId})});if(projectId)await loadConversations(projectId);}
+    catch(error){set({error:String(error)});}
+  };
+  const renameConversation=async()=>{if(!conversationId||!conversationTitle.trim())return;
+    try{await request(`/api/conversations/${encodeURIComponent(conversationId)}`,{
+      method:'PATCH',body:JSON.stringify({title:conversationTitle.trim()})});
+      if(projectId)await loadConversations(projectId);
+    }catch(error){set({error:String(error)});}
+  };
+  const projectRow=(project:Project)=><button key={project.id} className={`row ${projectId===project.id?'active':''}`}
+    onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}>
+    <strong>{project.displayName||project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>;
+  const conversationRow=(item:ConversationSummary)=><div className="folder-item" key={item.id}>
+    <button className={`row ${conversationId===item.id?'active':''}`}
+      onClick={()=>{if(conversationId===item.id){const linked=latestConversationRunId(useView.getState().conversation);
+        if(linked)set({runId:linked});}else set({conversationId:item.id,runId:null});}}>
+      <strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>
+    {conversationId===item.id && <select aria-label="Conversation folder" value={item.folderId??''}
+      onChange={e=>void moveConversation(item.id,e.target.value||null)}><option value="">No folder</option>
+      {conversationFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
+  </div>;
   return <div className="panel pad"><div className="inline"><input aria-label="Repository path" placeholder="Repository path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
-    {projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
-      onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
+    <div className="section-label">Projects</div>
+    {projects.filter(project=>!project.folderId).map(projectRow)}
+    {projectFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
+      {projects.filter(project=>project.folderId===folder.id).map(projectRow)}</div>)}
+    <details className="compact-settings"><summary>Project setup</summary>
+      <div className="inline"><input aria-label="New project folder" placeholder="New folder" value={newProjectFolder}
+        onChange={e=>setNewProjectFolder(e.target.value)}/><button disabled={!newProjectFolder.trim()}
+        onClick={()=>void createFolder('projects',newProjectFolder)}>Add</button></div>
+      {selectedProject && <><input aria-label="Project display name" placeholder="Display name" value={projectName}
+        onChange={e=>setProjectName(e.target.value)}/>
+        <select aria-label="Project folder" value={selectedProject.folderId??''}
+          onChange={e=>void saveProject(e.target.value||null)}><option value="">No folder</option>
+          {projectFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>
+        <textarea aria-label="Project instructions" placeholder="Project instructions" value={projectInstructions}
+          onChange={e=>setProjectInstructions(e.target.value)}/>
+        <button onClick={()=>void saveProject()}>Save project</button></>}
+    </details>
     <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
-    {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
-      onClick={()=>{if(conversationId===item.id){
-        const linked=latestConversationRunId(useView.getState().conversation);
-        if(linked)set({runId:linked});
-      }else set({conversationId:item.id,runId:null});}}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
+    {conversations.filter(item=>!item.folderId).map(conversationRow)}
+    {conversationFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
+      {conversations.filter(item=>item.folderId===folder.id).map(conversationRow)}</div>)}
+    <details className="compact-settings"><summary>Conversation folders</summary>
+      <div className="inline"><input aria-label="New conversation folder" placeholder="New folder"
+        value={newConversationFolder} onChange={e=>setNewConversationFolder(e.target.value)}/>
+        <button disabled={!projectId||!newConversationFolder.trim()}
+          onClick={()=>void createFolder('conversations',newConversationFolder)}>Add</button></div>
+      {conversationId&&<div className="inline"><input aria-label="Conversation title" value={conversationTitle}
+        onChange={e=>setConversationTitle(e.target.value)}/><button disabled={!conversationTitle.trim()}
+          onClick={()=>void renameConversation()}>Rename</button></div>}</details>
     <div className="section-label">Runs {runs.length}</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
       onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code>
       <em className={`protocol mode-label ${modeTone(run.tasks[0]?.selectedMode??null)}`}>{modeName(run.tasks[0]?.selectedMode??null)}</em></span>
@@ -201,9 +302,30 @@ function ConversationPanel() {
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
   const prompt=useView(v=>v.draft),sourceAmendmentId=useView(v=>v.draftSourceAmendmentId);
   const mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
+  const model=useView(v=>v.model),effort=useView(v=>v.effort),approvalPolicy=useView(v=>v.approvalPolicy);
+  const appId=useView(v=>v.appId),attachments=useView(v=>v.attachments);
   const setPrompt=(draft:string)=>set({draft}),setMode=(executionMode:string)=>set({executionMode});
   const setBusy=(composerBusy:boolean)=>set({composerBusy});
   const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
+  const options=()=>({...model?{model}:{},...effort?{effort}:{},approvalPolicy,
+    ...appId?{appId}:{},attachmentIds:attachments.map(item=>item.id)});
+  const addFiles=async(files:FileList|null)=>{
+    if(!files?.length||!projectId)return;
+    try{
+      if(files.length+attachments.length>4)throw new Error('Maximum four attachments per request');
+      const added:Attachment[]=[];
+      for(const file of Array.from(files)){
+        const mime=['image/png','image/jpeg','image/webp','application/json'].includes(file.type)?file.type:'text/plain';
+        const dataBase64=await new Promise<string>((resolve,reject)=>{
+          const reader=new FileReader();reader.onerror=()=>reject(new Error('Could not read attachment'));
+          reader.onload=()=>resolve(String(reader.result).split(',')[1]??'');reader.readAsDataURL(file);
+        });
+        added.push(await request<Attachment>('/api/attachments',{method:'POST',body:JSON.stringify({
+          projectId,name:file.name,mime,dataBase64})}));
+      }
+      set({attachments:attachments.concat(added)});
+    }catch(error){set({error:String(error)});}
+  };
   const ensureConversation=async()=>{
     if(conversationId)return conversationId;
     const created=await request<Conversation>('/api/conversations',{method:'POST',body:JSON.stringify({
@@ -213,8 +335,8 @@ function ConversationPanel() {
   };
   const ask=async()=>{if(!projectId||!prompt.trim()||busy)return;setBusy(true);
     try{const id=await ensureConversation();await request(`/api/conversations/${encodeURIComponent(id)}/messages`,{
-      method:'POST',body:JSON.stringify({message:prompt,messageId:crypto.randomUUID()})});
-      set({draft:'',draftSourceAmendmentId:null});await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
+      method:'POST',body:JSON.stringify({message:prompt,messageId:crypto.randomUUID(),...options()})});
+      set({draft:'',draftSourceAmendmentId:null,attachments:[]});await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
   const resumeDiscussion=async(messageId:string)=>{if(!conversationId)return;try{
     await request(`/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/resume`,{
       method:'POST',body:JSON.stringify({answer:chatAnswers[messageId]})});
@@ -228,8 +350,8 @@ function ConversationPanel() {
     setBusy(true);
     try { const id=await ensureConversation();const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
       request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode),conversationId:id,
-      ...(sourceAmendmentId?{sourceAmendmentId}:{}) }) });
-      set({ runId: started.runId,draft:'',draftSourceAmendmentId:null });
+      ...(sourceAmendmentId?{sourceAmendmentId}:{}),...options() }) });
+      set({ runId: started.runId,draft:'',draftSourceAmendmentId:null,attachments:[] });
       await Promise.all([loadRuns(projectId),loadConversation(id)]); }
     catch (error) { set({ error: String(error) }); } finally { setBusy(false); }
   };
@@ -252,12 +374,70 @@ function ConversationPanel() {
     </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Scope change {short(sourceAmendmentId)} · source run must finish first</small>
       <button className="subtle" onClick={()=>set({draftSourceAmendmentId:null})}>Remove link</button></div>}
     <textarea aria-label="Task request" placeholder="Request" value={prompt}
-      onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
+      onChange={e=>setPrompt(e.target.value)}/>
+    <div className="composer-attachments"><label className="file-picker">Attach image or text file
+      <input aria-label="Attach image or text file" type="file" multiple
+        accept="image/png,image/jpeg,image/webp,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.html,.css,.yaml,.yml,.toml,.xml,.sh"
+        onChange={e=>{void addFiles(e.target.files);e.target.value='';}}/></label>
+      {attachments.map(item=><button key={item.id} className="subtle" title={`${item.mime} · ${item.size} bytes`}
+        onClick={()=>set({attachments:attachments.filter(row=>row.id!==item.id)})}>{item.name} ×</button>)}
+      <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask approvals':'Decline approvals'}
+        {appId?` · ${appId}`:''}</span></div>
+    <div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
       aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="mock">Mock</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
       <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit()}>{busy?'Starting…':'Run task'}</button></div></div></div>;
+}
+
+function RuntimePanel() {
+  const capabilities=useView(v=>v.capabilities),model=useView(v=>v.model),effort=useView(v=>v.effort);
+  const approvalPolicy=useView(v=>v.approvalPolicy),appId=useView(v=>v.appId);
+  const approvals=useView(v=>v.approvals),set=useView(v=>v.set);
+  const [refreshing,setRefreshing]=useState(false);
+  const selected=capabilities?.models.find(item=>item.model===model)??
+    capabilities?.models.find(item=>item.isDefault);
+  const decide=async(id:string,decision:'accept'|'decline')=>{
+    try{await request(`/api/approvals/${encodeURIComponent(id)}`,{
+      method:'POST',body:JSON.stringify({decision})});await loadApprovals();}
+    catch(error){set({error:String(error)});}
+  };
+  return <div className="panel pad runtime-panel">
+    <div className="section-label">Codex runtime <button className="tiny" disabled={refreshing}
+      onClick={()=>{setRefreshing(true);void loadCapabilities().catch(error=>set({error:String(error)}))
+        .finally(()=>setRefreshing(false));}}>Refresh</button></div>
+    <div className="runtime-controls"><label>Model<select aria-label="Model" value={model}
+      onChange={e=>set({model:e.target.value,effort:''})}><option value="">Account default</option>
+      {capabilities?.models.map(item=><option key={item.model} value={item.model}>
+        {item.displayName||item.model}</option>)}</select></label>
+      <label>Reasoning<select aria-label="Reasoning effort" value={effort} onChange={e=>set({effort:e.target.value})}>
+        <option value="">Model default</option>{selected?.supportedReasoningEfforts?.map(item=><option
+          key={item.reasoningEffort} value={item.reasoningEffort}>{item.reasoningEffort}</option>)}</select></label>
+      <label>Approvals<select aria-label="Approval policy" value={approvalPolicy}
+        onChange={e=>set({approvalPolicy:e.target.value as 'never'|'on-request'})}>
+        <option value="never">Decline requests</option><option value="on-request">Ask me</option></select></label>
+      <label>App<select aria-label="Connected app" value={appId} onChange={e=>set({appId:e.target.value})}>
+        <option value="">None</option>{capabilities?.apps.filter(app=>app.callable).map(app=><option key={app.id}
+          value={app.id}>{app.name}</option>)}</select></label></div>
+    <div className="section-label">Pending approvals {approvals.length}</div>
+    {approvals.map(item=><div className="approval-row" key={item.id}>
+      <div><code>{short(item.runId)}</code> · {item.method.includes('fileChange')?'File change':
+        item.method.includes('permissions')?'Additional access':'Command'}</div>
+      <pre>{[item.params.command,item.params.cwd,item.params.grantRoot,item.params.reason,
+        item.params.permissions?JSON.stringify(item.params.permissions):null]
+        .filter(Boolean).map(String).join('\n')||'Review request'}</pre>
+      <div className="inline"><button onClick={()=>void decide(item.id,'accept')}>Allow once</button>
+        <button onClick={()=>void decide(item.id,'decline')}>Decline</button></div></div>)}
+    <div className="section-label">Account</div>
+    {capabilities ? <>
+      <div className="metric"><span>Quota</span><code>{capabilities.rateLimits?.primary?.usedPercent??'unknown'}%</code></div>
+      <div className="metric"><span>Lifetime tokens</span><code>{capabilities.usage?.summary?.lifetimeTokens??'unknown'}</code></div>
+      <div className="metric"><span>Peak daily tokens</span><code>{capabilities.usage?.summary?.peakDailyTokens??'unknown'}</code></div>
+      {Object.entries(capabilities.errors).map(([key,value])=><small key={key}>{key}: {value}</small>)}
+    </>:<p className="muted">Codex catalog unavailable. Refresh after signing in.</p>}
+    <p className="muted">Settings apply to the next Ask or task. Each role keeps its isolated workspace.</p>
+  </div>;
 }
 
 function GraphPanel() {
@@ -566,10 +746,10 @@ function CodePanel() {
     <div className="empty">{run?'No candidate diff.':'No run selected.'}</div>}</div>;
 }
 
-const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph: GraphPanel,
+const panels = { projects: ProjectPanel, conversation: ConversationPanel, runtime: RuntimePanel, graph: GraphPanel,
   events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
   memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel };
-const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', graph:'Graph',
+const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', runtime:'Runtime', graph:'Graph',
   events:'Events', inspector:'Inspector', agents:'Agents', resources:'Resources',
   memory:'Memory', testing:'Tests', controls:'Controls', code:'Diff' };
 const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v6':
@@ -582,7 +762,7 @@ export function App() {
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
   const compactRef=useRef(compact),wideRef=useRef(window.matchMedia('(min-width:1500px)').matches),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
-  const error=useView(v=>v.error), set=useView(v=>v.set);
+  const error=useView(v=>v.error), approvals=useView(v=>v.approvals), set=useView(v=>v.set);
   const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
     rebuilding.current=true;
     try{
@@ -656,7 +836,9 @@ export function App() {
     {new URLSearchParams(location.search).get('bench')==='1' && <Suspense fallback={null}><UiDiagnostics/></Suspense>}
     <nav className="toolbar" aria-label="Panels">{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
       className={activePanelId===id?'active':visible.includes(id)?'open':''} aria-label={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`}
-      title={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
+      title={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`} onClick={()=>toggle(id)}>
+      {labels[id]}{id==='runtime'&&approvals.length>0&&<span className="approval-count"> {approvals.length}</span>}
+    </button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
     <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main></div>;
 }

@@ -66,6 +66,19 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
+    const projectFolder=(await app.inject({method:'POST',url:'/api/folders',headers,
+      payload:{kind:'projects',name:'Research'}})).json();
+    assert.equal((await app.inject({method:'PATCH',url:`/api/projects/${projectId}/organization`,headers,
+      payload:{folderId:projectFolder.id,displayName:'Fixture project',instructions:'Use focused checks.'}})).statusCode,200);
+    const listedProjects=(await app.inject({method:'GET',url:'/api/projects',headers})).json();
+    assert.equal(listedProjects.find((row:any)=>row.id===projectId)?.folderId,projectFolder.id);
+    const attachment=(await app.inject({method:'POST',url:'/api/attachments',headers,
+      payload:{projectId,name:'notes.md',mime:'text/plain',
+        dataBase64:Buffer.from('attached fixture').toString('base64')}})).json();
+    assert.equal(attachment.name,'notes.md');
+    assert.equal((await app.inject({method:'POST',url:'/api/attachments',headers,
+      payload:{projectId,name:'fake.png',mime:'image/png',
+        dataBase64:Buffer.from('not an image').toString('base64')}})).statusCode,400);
     const artifact=new MemoryService(store).publish(projectId,{title:'Fixture policy',kind:'reference',
       content:'owner policy <script>alert(1)</script>',summary:'Review the fixture',origin:{kind:'user',source:'owner'}});
     const memory=(await app.inject({method:'GET',url:`/api/projects/${projectId}/memory?query=Fixture`,headers})).json();
@@ -91,6 +104,14 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     }));
     const conversation = (await app.inject({method:'POST',url:'/api/conversations',headers,
       payload:{projectId,title:'Fixture discussion'}})).json();
+    const chatFolder=(await app.inject({method:'POST',url:'/api/folders',headers,
+      payload:{kind:'conversations',projectId,name:'Active'}})).json();
+    assert.equal((await app.inject({method:'PATCH',url:`/api/conversations/${conversation.id}/organization`,headers,
+      payload:{folderId:chatFolder.id}})).statusCode,200);
+    assert.equal((await app.inject({method:'PATCH',url:`/api/conversations/${conversation.id}`,headers,
+      payload:{title:'Renamed discussion'}})).statusCode,200);
+    assert.equal((await app.inject({method:'GET',url:`/api/conversations?projectId=${projectId}`,headers}))
+      .json().find((row:any)=>row.id===conversation.id)?.folderId,chatFolder.id);
     assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'invalid ID',messageId:'../bad'}})).statusCode,400);
     assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,

@@ -9,6 +9,15 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
+export type CodexInput = { type: 'text'; text: string; text_elements?: Json[] } |
+  { type: 'localImage'; path: string } | { type: 'image'; url: string } |
+  { type: 'mention'; name: string; path: string };
+export type ApprovalRequest = { method: string; params: Record<string, unknown> };
+export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel';
+export type TurnDefaults = { model?: string; effort?: string; input?: CodexInput[];
+  approvalPolicy?: 'never' | 'on-request'; appId?: string; appName?: string;
+  preamble?: string };
+
 export class AppServer {
   private proc: ChildProcessWithoutNullStreams;
   private nextId = 1;
@@ -22,6 +31,9 @@ export class AppServer {
   readonly tokenSamples: Array<{ threadId: string; turnId: string; total: any; last: any }> = [];
   private recentMessages: Rpc[] = [];
   readonly diagnostics: string[] = [];
+  private defaults: TurnDefaults = {};
+  private approvalHandler?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
+  private attachedThreads = new Set<string>();
 
   constructor(executable = 'codex', args = ['app-server']) {
     this.proc = spawn(executable, args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -38,15 +50,30 @@ export class AppServer {
     });
   }
 
+  configure(defaults: TurnDefaults) { this.defaults = defaults; }
+  onApproval(handler: (request: ApprovalRequest) => Promise<ApprovalDecision>) {
+    this.approvalHandler = handler;
+  }
+
   private handleLine(line: string) {
     let msg: Rpc;
     try { msg = JSON.parse(line); }
     catch { this.diagnostics.push(`Non-JSON stdout: ${line.slice(0, 200)}`); return; }
     if (typeof msg.id === 'number' && typeof msg.method === 'string') {
-      // The spike never grants an approval or user-input request automatically.
-      if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval')
-        this.send({ id: msg.id, result: { decision: 'decline' } });
-      else this.send({ id: msg.id, error: { code: -32000, message: 'Spike client declines server request' } });
+      if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval' ||
+          msg.method === 'item/permissions/requestApproval') {
+        const handler = this.approvalHandler;
+        void (handler ? handler({method:msg.method,params:msg.params ?? {}}) : Promise.resolve('decline' as const))
+          .then(decision => this.send({ id: msg.id, result: msg.method === 'item/permissions/requestApproval'
+            ? {permissions:decision==='accept'||decision==='acceptForSession'
+              ? {network:msg.params?.permissions?.network??undefined,
+                fileSystem:msg.params?.permissions?.fileSystem??undefined} : {},
+              scope:decision==='acceptForSession'?'session':'turn'}
+            : { decision } }))
+          .catch(() => this.send({ id: msg.id, result: msg.method === 'item/permissions/requestApproval'
+            ? {permissions:{},scope:'turn'} : { decision: 'decline' } }));
+      }
+      else this.send({ id: msg.id, error: { code: -32000, message: 'Unsupported server request' } });
       this.events.push({ method: `request:${msg.method}`, threadId: msg.params?.threadId });
     } else if (typeof msg.id === 'number') {
       const p = this.pending.get(msg.id);
@@ -78,7 +105,7 @@ export class AppServer {
   }
   async initialize() {
     const result = await this.request('initialize', {
-      clientInfo: { name: 'personal_harness_spike', title: 'Personal Harness Spike', version: '0.1.0' }, capabilities: null
+      clientInfo: { name: 'personal_harness', title: 'Personal Harness', version: '0.1.0' }, capabilities: null
     });
     this.send({ method: 'initialized', params: {} });
     return result;
@@ -93,7 +120,7 @@ export class AppServer {
     });
   }
   async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
-    options: { sandboxPolicy?: Json; outputSchema?: Json } = {}) {
+    options: { sandboxPolicy?: Json; outputSchema?: Json; input?: CodexInput[] } = {}) {
     if (this.interruptRequested) throw new UserInterruptionError();
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
@@ -102,11 +129,21 @@ export class AppServer {
     };
     this.listeners.add(listener);
     try {
+    const attach = !this.attachedThreads.has(threadId);
     const started = await this.request('turn/start', {
-      threadId, cwd, input: [{ type: 'text', text: prompt, text_elements: [] }],
-      approvalPolicy, sandboxPolicy: options.sandboxPolicy ?? { type: 'readOnly', networkAccess: false },
+      threadId, cwd, input: [{ type: 'text', text: `${this.defaults.preamble?
+        `Project instructions:\n${this.defaults.preamble}\n\n`:''}${prompt}${this.defaults.appId?
+        `\nConnected app: $${this.defaults.appId}`:''}`, text_elements: [] },
+        ...(options.input ?? (attach ? this.defaults.input ?? [] : [])),
+        ...(this.defaults.appId ? [{type:'mention' as const,name:this.defaults.appName ?? this.defaults.appId,
+          path:`app://${this.defaults.appId}`}] : [])],
+      approvalPolicy: this.defaults.approvalPolicy ?? approvalPolicy,
+      sandboxPolicy: options.sandboxPolicy ?? { type: 'readOnly', networkAccess: false },
+      ...(this.defaults.model ? {model:this.defaults.model} : {}),
+      ...(this.defaults.effort ? {effort:this.defaults.effort} : {}),
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {})
     });
+    if (attach) this.attachedThreads.add(threadId);
     const turnId = started.turn.id as string;
     this.activeTurns.set(threadId,turnId);
     if (this.interruptRequested) await this.request('turn/interrupt',{threadId,turnId},10000);

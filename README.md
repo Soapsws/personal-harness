@@ -2,7 +2,7 @@
 
 A local supervisor for Codex coding runs. It reads a registered Git repository, runs work in isolated Git worktrees, records the decisions and evidence, and leaves accepted code separate until you review and apply it. Its macOS launcher starts a local service and opens the control screen in your browser.
 
-Live runs use your signed-in Codex account through the local App Server. The harness can also read its own saved runs, events, reviews, tests, artifacts, memory, and reported quota samples. It **does not currently connect to Codex Desktop** or read Desktop chats and connected apps. An optional stdio MCP adapter exists but has not been installed or invoked in Desktop.
+Live runs use your signed-in Codex account through a local App Server process. The harness reads available models, account usage and installed callable apps from that process. Its projects, folders, and conversations are local records; they do not import Codex Desktop chats or sidebar organization. The optional stdio MCP adapter has not been installed or invoked in Desktop.
 
 For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md). The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
 
@@ -13,9 +13,9 @@ For a walkthrough of the installed app and every control, read the [user tutoria
 - **Mode 2 · review:** a separate reviewer checks the worker's candidate and can require repair.
 - **Mode 3 · adversarial:** baseline exploration, checkpoints, independent reviews, and tests from an isolated blind tester. The blind tester requires macOS `sandbox-exec` and a passing isolation canary.
 - **Mode 4 · composition:** a dependency graph of separately routed child runs and an independently checked integration result.
-- **Terminal controls:** conversations, live read-only Ask, run graph, event history, agents, resources, memory, tests, findings, interruption, safe resume or recovery where supported, candidate diff, and a separately confirmed apply action.
+- **Terminal controls:** conversations, local project and conversation folders, project instructions, model and reasoning selectors, image and text attachments, approval requests, installed app selection, account usage, live read-only Ask, run graph, event history, agents, resources, memory, tests, findings, interruption, safe resume or recovery where supported, candidate diff, and a separately confirmed apply action.
 
-The individual live Mode 1–4 controller paths have been exercised in development. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run. The owner has deferred further live model runs for now.
+The individual live Mode 1–4 controller paths have been exercised in development. The new model, attachment, approval, and app controls have local protocol tests and read-only catalog checks, but no end-to-end live turn yet. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run. The owner has deferred further live model runs for now.
 
 ## Install and check
 

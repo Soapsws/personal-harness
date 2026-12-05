@@ -15,8 +15,10 @@ export class ConversationService {
   }
   list(projectId: string) {
     this.store.projectPath(projectId);
-    return this.store.db.prepare(`SELECT id,project_id AS projectId,title,created_at AS createdAt,
-      updated_at AS updatedAt FROM conversations WHERE project_id=? ORDER BY updated_at DESC LIMIT 100`).all(projectId);
+    return this.store.db.prepare(`SELECT c.id,c.project_id AS projectId,c.title,c.created_at AS createdAt,
+      c.updated_at AS updatedAt,o.folder_id AS folderId FROM conversations c
+      LEFT JOIN conversation_organization o ON o.conversation_id=c.id
+      WHERE c.project_id=? ORDER BY c.updated_at DESC LIMIT 100`).all(projectId);
   }
   read(id: string) {
     const row = this.store.db.prepare(`SELECT id,project_id AS projectId,title,created_at AS createdAt,

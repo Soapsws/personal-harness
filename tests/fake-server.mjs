@@ -15,12 +15,20 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (msg.params.input[0].text === 'approval') {
       approval = { threadId: msg.params.threadId, turnId };
       send({ id: 999, method: 'item/fileChange/requestApproval', params: approval });
+    } else if (msg.params.input[0].text === 'permissions') {
+      approval = { threadId: msg.params.threadId, turnId, kind:'permissions' };
+      send({ id: 999, method: 'item/permissions/requestApproval', params: {
+        ...approval,permissions:{network:{enabled:true},fileSystem:null},cwd:'/fixture',reason:'fixture' } });
     } else {
-      send({ method: 'item/completed', params: { threadId: msg.params.threadId, turnId, item: { type: 'agentMessage', text: msg.params.input[0].text } } });
+      const text=msg.params.input[0].text.startsWith('options') ? JSON.stringify({
+        model:msg.params.model,effort:msg.params.effort,approvalPolicy:msg.params.approvalPolicy,
+        inputTypes:msg.params.input.map(item=>item.type)}) : msg.params.input[0].text;
+      send({ method: 'item/completed', params: { threadId: msg.params.threadId, turnId, item: { type: 'agentMessage', text } } });
       send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: turnId, status: 'completed', error: null } } });
     }
   } else if (msg.id === 999 && approval) {
-    send({ method: 'item/completed', params: { threadId: approval.threadId, turnId: approval.turnId, item: { type: 'agentMessage', text: msg.result.decision } } });
+    send({ method: 'item/completed', params: { threadId: approval.threadId, turnId: approval.turnId, item: {
+      type: 'agentMessage', text: approval.kind==='permissions'?JSON.stringify(msg.result):msg.result.decision } } });
     send({ method: 'turn/completed', params: { threadId: approval.threadId, turn: { id: approval.turnId, status: 'completed', error: null } } });
     approval = null;
   }

@@ -9,7 +9,7 @@ import staticFiles from '@fastify/static';
 import { Store } from './store.ts';
 import { MockBackend } from './mock-backend.ts';
 import { Supervisor } from './supervisor.ts';
-import { CodexModeBackend } from './codex-mode-backend.ts';
+import { CodexModeBackend, type CodexBackendOptions } from './codex-mode-backend.ts';
 import { Mode1Controller } from './mode1-controller.ts';
 import { Mode2Controller } from './mode2-controller.ts';
 import { Mode3Controller } from './mode3-controller.ts';
@@ -20,10 +20,15 @@ import { runJanitorTick } from './janitor-runner.ts';
 import { ConversationService } from './conversations.ts';
 import { commandSchemas } from './api-contracts.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import { readCodexCapabilities } from './codex-capabilities.ts';
+import { OrganizationService } from './organization.ts';
+import { AttachmentService } from './attachments.ts';
+import { ApprovalBroker } from './approval-broker.ts';
 import type { AgentBackend } from './core.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
-  conversationId?: string; sourceAmendmentId?: string };
+  conversationId?: string; sourceAmendmentId?: string; options:CodexBackendOptions;
+  optionRecord:Record<string,unknown> };
 const safeEqual = (a: string, b: string) => {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
@@ -44,10 +49,10 @@ const stringField = (body: any, name: string, max: number) => {
 type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'close'> &
   Partial<Pick<CodexModeBackend, 'drainTelemetry' | 'interruptActiveTurns'>>;
 export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
-  openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
+  openDiscussion: (options?:CodexBackendOptions) => Promise<DiscussionBackend> = options => CodexModeBackend.open(options),
   mockFactory: () => AgentBackend = () => new MockBackend(),
-  openImplementation: () => Promise<CodexModeBackend> = () => CodexModeBackend.open()) {
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024,
+  openImplementation: (options?:CodexBackendOptions) => Promise<CodexModeBackend> = options => CodexModeBackend.open(options)) {
+  const app = Fastify({ logger: false, bodyLimit: 5 * 1024 * 1024,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   await app.register(websocket);
   const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
@@ -60,6 +65,37 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   const activeImplementations = new Map<string, CodexModeBackend>();
   const activeMode4Leaves = new Map<string, Mode4CodexLeaves>();
   const interruptRequests = new Set<string>();
+  const approvals = new ApprovalBroker();
+  const organization = new OrganizationService(store);
+  const attachments = new AttachmentService(store);
+  const launchOptions=(body:any,projectId:string):{
+    options:CodexBackendOptions;record:Record<string,unknown>
+  }=>{
+    const model=body?.model as string|undefined,effort=body?.effort as string|undefined;
+    const approvalPolicy=(body?.approvalPolicy??'never') as 'never'|'on-request';
+    const appId=body?.appId as string|undefined;
+    const attachmentIds=(body?.attachmentIds??[]) as string[];
+    const input=attachments.inputs(projectId,attachmentIds);
+    const instructions=(organization.projectDetails(projectId) as {instructions:string}).instructions;
+    return {options:{model,effort,approvalPolicy,appId,input,preamble:instructions},
+      record:{model:model??null,effort:effort??null,approvalPolicy,appId:appId??null,
+        attachmentIds,instructions}};
+  };
+  const restoreOptions=(record:Record<string,any>,projectId:string):CodexBackendOptions=>({
+    model:record.model??undefined,effort:record.effort??undefined,
+    approvalPolicy:record.approvalPolicy??'never',appId:record.appId??undefined,
+    input:attachments.inputs(projectId,record.attachmentIds??[]),
+    preamble:record.instructions??''
+  });
+  const approvalHandler=(runId:string)=>async(request:Parameters<NonNullable<CodexBackendOptions['onApproval']>>[0])=>{
+    const run=store.run(runId),taskId=run.tasks[0]?.id??null;
+    store.appendEvent(run.projectId,runId,taskId,'approval.requested','codex',
+      {method:request.method,params:request.params});
+    const decision=await approvals.request(runId,request);
+    store.appendEvent(run.projectId,runId,taskId,'approval.resolved','human',
+      {method:request.method,decision});
+    return decision;
+  };
   let shuttingDown = false;
   const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
   let timer: NodeJS.Timeout | undefined;
@@ -158,11 +194,65 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   app.get('/', async (_request, reply) => existsSync(join(dist, 'index.html')) ?
     reply.type('text/html').send(readFileSync(join(dist, 'index.html'))) :
     { service: 'personal-harness', status: 'ready', apiVersion: 1 });
-  app.get('/api/projects', async () => store.db.prepare('SELECT id,repo_path AS repoPath,created_at AS createdAt FROM projects ORDER BY created_at DESC').all());
+  app.get('/api/codex/capabilities', async (_request,reply) => {
+    try {return await readCodexCapabilities();}
+    catch(error){return reply.code(503).send({error:String(error)});}
+  });
+  app.get('/api/approvals', async (request,reply) => {
+    const runId=(request.query as any)?.runId;
+    if(runId!==undefined){
+      try {store.run(stringField(request.query,'runId',200));}
+      catch{return reply.code(404).send({error:'unknown run'});}
+    }
+    return approvals.list(runId);
+  });
+  app.post('/api/approvals/:id', {schema:{body:commandSchemas.answerApproval}}, async(request,reply)=>{
+    const decision=(request.body as any).decision;
+    return approvals.decide((request.params as any).id,decision) ? {status:'resolved'} :
+      reply.code(404).send({error:'approval is no longer pending'});
+  });
+  app.get('/api/folders',async(request,reply)=>{
+    try {const kind=(request.query as any)?.kind;
+      if(kind!=='projects'&&kind!=='conversations')throw new Error('invalid folder kind');
+      const projectId=kind==='conversations'?stringField(request.query,'projectId',200):null;
+      return organization.list(kind,projectId);
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  });
+  app.post('/api/folders',{schema:{body:commandSchemas.createFolder}},async(request,reply)=>{
+    try {const body=request.body as any,kind=body.kind as 'projects'|'conversations';
+      if(kind==='projects'&&body.projectId!==undefined)throw new Error('project scope is invalid');
+      return organization.create(kind,kind==='projects'?null:stringField(body,'projectId',200),
+        stringField(body,'name',80),body.parentId??null);
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  });
+  app.patch('/api/folders/:id',{schema:{body:commandSchemas.updateFolder}},async(request,reply)=>{
+    try {const body=request.body as any,id=(request.params as any).id;
+      if(body.name!==undefined)organization.renameFolder(id,body.name);
+      if(body.parentId!==undefined)organization.moveFolder(id,body.parentId);
+      return {status:'updated'};
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  });
+  app.post('/api/attachments',{schema:{body:commandSchemas.uploadAttachment}},async(request,reply)=>{
+    try {const body=request.body as any;
+      return attachments.save(stringField(body,'projectId',200),stringField(body,'name',160),
+        stringField(body,'mime',100),stringField(body,'dataBase64',4_000_000));
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  });
+  app.get('/api/projects', async () => store.db.prepare(`SELECT p.id,p.repo_path AS repoPath,p.created_at AS createdAt,
+    o.folder_id AS folderId,o.display_name AS displayName,o.instructions
+    FROM projects p LEFT JOIN project_organization o ON o.project_id=p.id
+    ORDER BY p.created_at DESC`).all());
   app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
+  app.patch('/api/projects/:id/organization',
+    {schema:{body:commandSchemas.updateProjectOrganization}},async(request,reply)=>{
+      try {const body=request.body as any;
+        return organization.setProject((request.params as any).id,body.folderId,body.displayName,
+          body.instructions);
+      }catch(error){return reply.code(400).send({error:String(error)});}
+    });
   app.get('/api/conversations', async (request, reply) => {
     try { return new ConversationService(store).list(stringField(request.query, 'projectId', 200)); }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
@@ -172,6 +262,18 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       (request.body as any)?.title ?? 'New conversation'); }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
+  app.patch('/api/conversations/:id/organization',
+    {schema:{body:commandSchemas.updateConversationOrganization}},async(request,reply)=>{
+      try {return organization.setConversation((request.params as any).id,(request.body as any).folderId);}
+      catch(error){return reply.code(400).send({error:String(error)});}
+    });
+  app.patch('/api/conversations/:id',
+    {schema:{body:commandSchemas.renameConversation}},async(request,reply)=>{
+      const title=stringField(request.body,'title',120),id=(request.params as any).id;
+      const result=store.db.prepare('UPDATE conversations SET title=?,updated_at=? WHERE id=?')
+        .run(title,new Date().toISOString(),id);
+      return result.changes?{id,title}:reply.code(404).send({error:'unknown conversation'});
+    });
   app.get('/api/conversations/:id', async (request, reply) => {
     try { return new ConversationService(store).read((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown conversation' }); }
@@ -180,23 +282,34 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     const service = new ConversationService(store);
     let conversation: ReturnType<ConversationService['read']>, message: string, messageId: string;
+    let settings:ReturnType<typeof launchOptions>;
     try {
       conversation = service.read((request.params as any).id);
       message = stringField(request.body, 'message', 32_000);
       messageId = stringField(request.body, 'messageId', 100);
+      settings=launchOptions(request.body,conversation.projectId);
       const prior = store.db.prepare('SELECT conversation_id,role,content,run_id FROM conversation_messages WHERE id=?')
         .get(messageId) as any;
       if (prior) {
         if (prior.conversation_id !== conversation.id || prior.role !== 'user' || prior.content !== message)
           throw new Error('message ID conflict');
+        const recorded=store.db.prepare('SELECT options_json AS optionsJson FROM discussion_launch_options WHERE message_id=?')
+          .get(messageId) as {optionsJson:string}|undefined;
+        if(recorded && recorded.optionsJson!==JSON.stringify(settings.record))
+          throw new Error('message ID reused with different options');
         return reply.code(202).send({ runId: prior.run_id, messageId, active: activeRuns.has(prior.run_id) });
       }
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
     let backend: DiscussionBackend;
-    try { backend = await openDiscussion(); }
+    let approvalRunId:string|null=null;
+    try { backend = await openDiscussion({...settings.options,
+      onApproval:async approval=>approvalRunId?approvalHandler(approvalRunId)(approval):'decline'}); }
     catch (error) { return reply.code(500).send({ error: String(error) }); }
     const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
+    approvalRunId=created.runId;
     service.append(conversation.id, messageId, 'user', message, created.runId);
+    store.db.prepare('INSERT OR REPLACE INTO discussion_launch_options VALUES (?,?)')
+      .run(messageId,JSON.stringify(settings.record));
     startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
     return reply.code(202).send({ runId: created.runId, messageId, active: true });
   });
@@ -225,7 +338,13 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       store.answerUser(human.id, answer);
     } else if (human.status !== 'answered') return reply.code(409).send({ error: 'resource pause answer unavailable' });
     let backend: DiscussionBackend;
-    try { backend = await openDiscussion(); }
+    const saved=store.db.prepare('SELECT options_json AS optionsJson FROM discussion_launch_options WHERE message_id=?')
+      .get(messageId) as {optionsJson:string}|undefined;
+    let options:CodexBackendOptions;
+    try {options=saved?restoreOptions(JSON.parse(saved.optionsJson),conversation.projectId):{};}
+    catch(error){return reply.code(409).send({error:String(error)});}
+    try { backend = await openDiscussion({...options,
+      onApproval:approval=>approvalHandler(run.id)(approval)}); }
     catch (error) { return reply.code(500).send({ error: String(error) }); }
     startDiscussion(conversation, message.content, messageId, run.id, task.id, backend);
     return reply.code(202).send({ runId: run.id, messageId, active: true });
@@ -532,9 +651,12 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       input = { projectId: stringField(request.body, 'projectId', 200),
         request: stringField(request.body, 'request', 32000), key: stringField(request.body, 'key', 200),
         mode: (request.body as any)?.mode, conversationId: (request.body as any)?.conversationId,
-        sourceAmendmentId:(request.body as any)?.sourceAmendmentId };
+        sourceAmendmentId:(request.body as any)?.sourceAmendmentId,
+        options:{},optionRecord:{} };
       if (![1, 2, 3, 4, 'mock'].includes(input.mode)) throw new Error('invalid mode');
       store.projectPath(input.projectId);
+      const settings=launchOptions(request.body,input.projectId);
+      input.options=settings.options;input.optionRecord=settings.record;
       if (input.conversationId !== undefined) {
         const conversation = new ConversationService(store).read(stringField(request.body, 'conversationId', 200));
         if (conversation.projectId !== input.projectId) throw new Error('conversation belongs to another project');
@@ -570,6 +692,10 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         .get(id) as {amendmentId:string}|undefined;
       if((origin?.amendmentId??undefined)!==input.sourceAmendmentId)
         throw new Error('idempotency key reused with different scope origin');
+      const optionsRow=store.db.prepare('SELECT options_json AS optionsJson FROM run_launch_options WHERE run_id=?')
+        .get(id) as {optionsJson:string}|undefined;
+      if(optionsRow && optionsRow.optionsJson!==JSON.stringify(input.optionRecord))
+        throw new Error('idempotency key reused with different launch options');
     };
     const pending=launching.get(operation);
     if(pending)await pending;
@@ -584,17 +710,23 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     const launchGate=new Promise<void>(resolve=>{releaseLaunch=resolve;});
     launching.set(operation,launchGate);
     let backend: CodexModeBackend | undefined;
+    let approvalRunId:string|null=null;
     try {
-      if (input.mode !== 'mock') backend = await openImplementation();
-      const leaves=input.mode===4?new Mode4CodexLeaves(store):undefined;
+      const backendOptions:CodexBackendOptions={...input.options,
+        onApproval:async approval=>approvalRunId?approvalHandler(approvalRunId)(approval):'decline'};
+      if (input.mode !== 'mock') backend = await openImplementation(backendOptions);
+      const leaves=input.mode===4?new Mode4CodexLeaves(store,backendOptions):undefined;
       const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
         : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
         : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
         : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key, 4);
       const row=existingRow();
+      approvalRunId=row?.id??null;
       if (row && input.conversationId)
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
+      if(row)store.db.prepare('INSERT OR REPLACE INTO run_launch_options VALUES (?,?)')
+        .run(row.id,JSON.stringify(input.optionRecord));
       if (row) linkOrigin(row.id);
       active.set(operation, job);
       if (row) activeRuns.set(row.id, job);
@@ -604,7 +736,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         app.log.error({ error: String(error), operation }, 'run failed');
       }).finally(async () => { active.delete(operation); if (row) {activeRuns.delete(row.id);
         activeImplementations.delete(row.id);activeMode4Leaves.delete(row.id);
-        interruptRequests.delete(row.id);} await backend?.close(); });
+        interruptRequests.delete(row.id);approvals.declineRun(row.id);} await backend?.close(); });
       launching.delete(operation);releaseLaunch();
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     } catch (error) {
@@ -638,6 +770,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   janitorTimer.unref();
   tickMaintenance();
   app.addHook('onClose', async () => {
+    approvals.close();
     if (timer) clearInterval(timer);
     if (janitorTimer) clearInterval(janitorTimer);
     for (const client of sockets) client.socket.close();

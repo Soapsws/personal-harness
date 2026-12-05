@@ -1,10 +1,15 @@
-import { AppServer, UserInterruptionError } from './spike.ts';
+import { AppServer, UserInterruptionError, type TurnDefaults, type ApprovalRequest,
+  type ApprovalDecision } from './spike.ts';
 import type { ContextInput, ModeAgentBackend, WorkerInput, WorkerReport } from './mode1.ts';
 import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from './mode2.ts';
 import type { AdversarialTest, CheckpointReview, ExplorationQuestion, ExplorationResult,
   Mode3Backend, Mode3Context, Mode3Plan, TestOutcome } from './mode3.ts';
 import type { ResourceAdvice } from './resources.ts';
 import type { MaintenanceProposal } from './janitor.ts';
+
+export type CodexBackendOptions = TurnDefaults & {
+  onApproval?: (request: ApprovalRequest) => Promise<ApprovalDecision>
+};
 
 const routeSchema = {
   type: 'object', additionalProperties: false,
@@ -152,14 +157,33 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   private eventCursor = 0;
   private tokenCursor = 0;
   private interruptRequested = false;
-  private constructor(server: AppServer) { this.server = server; }
-  static async open() {
+  private options:TurnDefaults;
+  private constructor(server: AppServer, options:TurnDefaults) { this.server = server; this.options=options; }
+  static async open(options: CodexBackendOptions = {}) {
     const server = new AppServer();
     try {
       await server.initialize();
       const account = await server.request('account/read', { refreshToken: false });
       if (account?.account?.type !== 'chatgpt') throw new Error('ChatGPT account authentication required for this live smoke path');
-      return new CodexModeBackend(server);
+      if(options.model || options.effort){
+        const catalog=await server.request('model/list',{limit:100});
+        const models=Array.isArray(catalog?.data)?catalog.data:[];
+        const selected=models.find((item:any)=>item.model===options.model) ??
+          (!options.model?models.find((item:any)=>item.isDefault):undefined);
+        if(!selected)throw new Error('selected model is unavailable');
+        if(options.effort && !selected.supportedReasoningEfforts?.some(
+          (item:any)=>item.reasoningEffort===options.effort))throw new Error('unsupported reasoning effort');
+      }
+      if(options.appId){
+        const installed=await server.request('app/installed',{});
+        const app=installed?.apps?.find((item:any)=>item.id===options.appId&&item.callable===true);
+        if(!app)
+          throw new Error('selected app is not callable');
+        options={...options,appName:typeof app.runtimeName==='string'?app.runtimeName:app.id};
+      }
+      server.configure(options);
+      if (options.onApproval) server.onApproval(options.onApproval);
+      return new CodexModeBackend(server,options);
     } catch (error) { await server.close(); throw error; }
   }
   async close() { await this.blindServer?.close(); await this.server.close(); }
@@ -549,6 +573,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     if (!this.blindServer) {
       this.blindServer = new AppServer('sandbox-exec', ['-f', input.isolationProfilePath, 'codex', 'app-server']);
       await this.blindServer.initialize();
+      this.blindServer.configure({model:this.options.model,effort:this.options.effort,
+        approvalPolicy:'never'});
       if (this.interruptRequested) throw new UserInterruptionError();
       const thread = await this.blindServer.request('thread/start', { cwd: input.baselinePath, sandbox: 'read-only', approvalPolicy: 'never' });
       this.blindThreadId = thread.thread.id;

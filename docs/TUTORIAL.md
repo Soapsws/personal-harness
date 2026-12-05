@@ -27,7 +27,7 @@ Your request + selected Git repository
 
 The macOS app starts the supervisor on your computer and opens its control screen in a browser. The browser does not *do* the coding; the local supervisor continues to run when the browser tab closes. **Stop and Quit** in the small native app window stops the supervisor.
 
-This is a working local application that uses the signed-in Codex account through the local Codex App Server for live work. It is **not currently connected to Codex Desktop**: it cannot see this Desktop chat or Desktop's connected apps. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
+This is a working local application that uses the signed-in Codex account through its own local Codex App Server process for live work. It can list models, account usage, and installed callable apps from that process. Its projects and conversations are separate from this Desktop chat and Desktop's sidebar. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
 
 ### What it can access
 
@@ -35,10 +35,10 @@ This is a working local application that uses the signed-in Codex account throug
 | --- | --- | --- |
 | Your registered Git repository | Supplies files and history for a task; the supervisor creates a separate Git worktree for each run. | It does not register or search every repository on your computer automatically. |
 | Your request and conversation | Supplies the instructions for a run or a read-only Ask turn. | A conversation groups requests; it does not import this Codex Desktop chat. |
-| Your signed-in Codex account | Supplies live model turns and quota samples when reported. | Mock needs no model. Missing quota telemetry is shown as unknown. |
+| Your signed-in Codex account | Supplies live model turns, model choices, installed app inventory, and quota or usage samples when reported. | Mock needs no model. Missing telemetry is shown as unknown. |
 | The harness's local records | Supplies prior run events, candidate evidence, artifacts, and optional memory for permitted roles. | Memory is scoped and filtered; several retrieval features are off by default. |
 
-It does not read Desktop's connected services by virtue of being on the same computer. It also does not push an accepted candidate to GitHub.
+Installed apps exposed by App Server can be selected for a new Ask or task. This does not import Desktop's chat history or project layout. The harness also does not push an accepted candidate to GitHub.
 
 ### The five objects you will encounter
 
@@ -102,6 +102,34 @@ The **Conversation** panel has one request field and two action buttons:
 The mode selector controls **Run task**. It does not turn **Ask (live)** into a mock action. A conversation can contain several requests and several runs. A new run is a new attempt, even if you write a similar request.
 
 When a live Ask turn pauses for a resource decision, its message shows a question, a field for your answer, and **Resume discussion**. An active Ask turn may show **Interrupt discussion**. Those controls concern the discussion, not a separate coding run.
+
+### Runtime settings for the next request
+
+Open **Runtime** from the panel row. These controls apply when you next click **Ask (live)** or **Run task**. They do not change a run already in progress.
+
+| Control | Effect |
+| --- | --- |
+| **Model** | Selects one model returned by the signed-in Codex App Server. **Account default** leaves model choice to Codex. |
+| **Reasoning** | Selects an effort supported by that model. **Model default** leaves effort to Codex. Changing model clears the effort selector. |
+| **Approvals** | **Decline requests** automatically declines requested command or file permissions. **Ask me** shows requests under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. |
+| **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. App tools are still subject to that app's own configuration and policies. |
+| **Account** | Shows quota and usage data returned by App Server. **Unknown** means the endpoint did not supply a usable value. **Refresh** reads the catalog again without making a model turn. |
+
+The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions.
+
+**Ask me** is an approval response mode; it does not turn a read-only role into an unrestricted workspace. The worker, reviewer, and blind tester retain their role-specific workspaces and evidence gates. Before allowing a command, read its command, working directory, and reason in **Runtime**. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
+
+### Attach an image or text file
+
+In **Conversation**, click **Attach image or text file** under the request field. You can attach up to four files to one request. Supported images are PNG, JPEG, and WebP, up to 3 MB each. UTF-8 text files, including Markdown, code, CSV, JSON, and common configuration files, are accepted up to 256 KB each. The file names appear in the composer; click a name with **×** to omit it from the next request. A file is sent to each relevant Codex role once per role thread, then that thread retains it in context.
+
+Uploads are copied into the harness's private local data directory and kept so a paused run can resume with the same input. They are scoped to the registered project and are not copied into the Git repository. Mock records the chosen attachment IDs but does not send their contents to a model. Video and audio upload are not implemented.
+
+### Organize local projects and conversations
+
+Open **Projects**. **Project setup** lets you create a project folder, set a display name, move the selected project into a folder, and save project instructions. Those instructions are included with future live turns for that project; write them as standing guidance, not as the immediate request. Existing runs keep the instruction snapshot from launch.
+
+**Conversation folders** lets you create a folder for chats in the selected project and rename the selected chat. To move a chat, select it, then use the folder selector shown below its row. A project or chat can be moved back to **No folder**. These folders organize Personal Harness records; they do not move Git files or change Codex Desktop's sidebar. The database supports nested folder parents, while the current screen creates and displays one visible level.
 
 ## 4. Choose the right workflow
 

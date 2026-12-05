@@ -53,6 +53,7 @@ code, time { font-size: 10.5px; }
 .toolbar button:hover { color: #ffe0a0; }
 .toolbar button.open { color: #a9a69e; }
 .toolbar button.active { color: var(--label); background: transparent; border: 0; border-bottom: 1px solid #ba8b41; }
+.approval-count { color: var(--warning); font-family: var(--font-data); }
 .section-label {
   margin: 9px 0 4px; color: #bda779;
   font: 500 11px/1.25 var(--font-ui);
@@ -117,6 +118,30 @@ code, time { font-size: 10.5px; }
 .composer button { color: #ffce78; background: transparent; border: 1px solid #765a2b; }
 .composer button:hover { color: #fff1c5; background: transparent; border-color: var(--accent); }
 .composer button:disabled { color: #6a675e; border-color: #393731; }
+.composer-attachments { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px;
+  color: var(--muted); font: 10.5px/1.3 var(--font-data); }
+.composer-attachments .subtle, .file-picker { padding: 2px 4px; color: #a7a39b;
+  border: 1px solid var(--line); cursor: pointer; }
+.file-picker:hover, .composer-attachments .subtle:hover { color: var(--label); border-color: #735e3a; }
+.file-picker input { display: none; }
+.folder-heading { margin: 7px 0 2px; color: var(--label); border-bottom: 1px solid var(--line-soft); }
+.folder-item { border-bottom: 1px solid var(--line-soft); }
+.folder-item .row { width: 100%; border-bottom: 0; }
+.folder-item select { width: 100%; margin-bottom: 4px; }
+.compact-settings { margin: 7px 0; color: var(--muted); border-top: 1px solid var(--line-soft); }
+.compact-settings summary { padding: 5px 0; color: #a9a59b; cursor: pointer; }
+.compact-settings .inline { margin: 4px 0; }
+.compact-settings input, .compact-settings select, .compact-settings textarea { min-width: 0; width: 100%; margin: 3px 0; }
+.compact-settings textarea { min-height: 52px; resize: vertical; }
+.runtime-panel { overflow: auto; }
+.runtime-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.runtime-controls label { min-width: 0; color: #b8b4a9; font-size: 11px; }
+.runtime-controls select { display: block; width: 100%; margin-top: 3px; }
+.approval-row { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.approval-row>div:first-child { color: var(--warning); }
+.approval-row pre { max-height: 130px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--ink); font: 10.5px/1.4 var(--font-data); }
+.approval-row button { border-color: #67593d; }
 .chat-pause { padding: 7px; color: var(--warning); background: transparent; border: 1px solid #746a56; border-radius: 0; }
 
 .graph-node, .react-flow__node-default.graph-node {

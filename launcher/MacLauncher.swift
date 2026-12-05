@@ -98,7 +98,19 @@ final class Launcher: NSObject, NSApplicationDelegate {
                                  "--data-dir", data.path, "--port", "0"]
             process.currentDirectoryURL = root
             var environment = ProcessInfo.processInfo.environment
-            let searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+            var searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let nvmVersions = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+            if let versions = try? FileManager.default.contentsOfDirectory(
+                at: nvmVersions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                for version in versions {
+                    let bin = version.appendingPathComponent("bin", isDirectory: true)
+                    if FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent("codex").path) {
+                        searchPath.insert(bin.path, at: 0)
+                    }
+                }
+            }
+            searchPath.insert(home.appendingPathComponent(".local/bin").path, at: 0)
             environment["PATH"] = (searchPath + [environment["PATH"] ?? ""]).joined(separator: ":")
             process.environment = environment
             let stdout = Pipe(), stderr = Pipe()

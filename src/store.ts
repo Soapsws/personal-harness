@@ -51,7 +51,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 17) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 18) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -311,6 +311,37 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS run_origin_amendment ON run_origins(amendment_id);
       PRAGMA user_version = 17;
+    `);
+    if (version < 18) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS navigation_folders (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('projects','conversations')),
+        project_id TEXT REFERENCES projects(id), parent_id TEXT REFERENCES navigation_folders(id),
+        name TEXT NOT NULL, created_at TEXT NOT NULL,
+        CHECK ((kind='projects' AND project_id IS NULL) OR
+               (kind='conversations' AND project_id IS NOT NULL))
+      );
+      CREATE TABLE IF NOT EXISTS project_organization (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id), folder_id TEXT REFERENCES navigation_folders(id),
+        display_name TEXT, instructions TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS conversation_organization (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        folder_id TEXT REFERENCES navigation_folders(id)
+      );
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+        name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+        content_hash TEXT NOT NULL, content_path TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS run_launch_options (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id), options_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS discussion_launch_options (
+        message_id TEXT PRIMARY KEY REFERENCES conversation_messages(id), options_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS navigation_folders_scope ON navigation_folders(kind,project_id,parent_id);
+      CREATE INDEX IF NOT EXISTS attachments_project ON attachments(project_id,created_at);
+      PRAGMA user_version = 18;
     `);
   }
 
