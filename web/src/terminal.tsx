@@ -28,6 +28,7 @@ type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;st
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
+type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;status:'proposed'};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
   draft:string; executionMode:string; composerBusy:boolean;
@@ -395,6 +396,21 @@ function ControlsPanel() {
   const inspection=useView(v=>v.inspection), runId=useView(v=>v.runId), run=useView(v=>v.run), set=useView(v=>v.set);
   const applyPreview=useView(v=>v.applyPreview);
   const [answers,setAnswers]=useState<Record<string,string>>({});
+  const [amendment,setAmendment]=useState(''),[amendments,setAmendments]=useState<ScopeAmendment[]>([]);
+  const [drafted,setDrafted]=useState(false);
+  useEffect(()=>{setAmendments([]);setAmendment('');setDrafted(false);if(!runId)return;
+    let current=true;void request<ScopeAmendment[]>(`/api/runs/${encodeURIComponent(runId)}/amendments`)
+      .then(rows=>{if(current)setAmendments(rows);}).catch(error=>{if(current)set({error:String(error)});});
+    return()=>{current=false;};},[runId,set]);
+  const recordAmendment=async()=>{if(!runId||!amendment.trim())return;try{
+    await request(`/api/runs/${encodeURIComponent(runId)}/amendments`,{method:'POST',
+      body:JSON.stringify({id:crypto.randomUUID(),content:amendment})});
+    setAmendment('');setAmendments(await request<ScopeAmendment[]>(
+      `/api/runs/${encodeURIComponent(runId)}/amendments`));
+  }catch(error){set({error:String(error)});}};
+  const draftFollowUp=(item:ScopeAmendment)=>{if(!run)return;
+    set({draft:`Follow-up to run ${run.id}.\n\nOriginal request:\n${run.originalRequest}\n\nScope change:\n${item.content}`});
+    setDrafted(true);};
   const answer=async (id:string) => { try { await request(`/api/human-requests/${encodeURIComponent(id)}/answer`,{
     method:'POST',body:JSON.stringify({answer:answers[id]})}); if(runId) await loadInspection(runId); }
     catch(error){set({error:String(error)});} };
@@ -428,6 +444,14 @@ function ControlsPanel() {
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
     {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
     {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
+    <div className="section-label">SCOPE CHANGES</div>
+    <p className="muted">A recorded change does not alter the current run. Interrupt it if needed, then review a new task in Conversation.</p>
+    {run && <><textarea className="wide" aria-label="Proposed scope change" placeholder="Describe the requested change"
+      value={amendment} onChange={event=>setAmendment(event.target.value)} maxLength={4000}/>
+      <button disabled={!amendment.trim()} onClick={()=>void recordAmendment()}>Record proposed change</button></>}
+    {amendments.map(item=><div className="detail stack" key={item.id}><small>{time(item.createdAt)} · Proposed for run {short(item.runId)}</small>
+      <p>{item.content}</p><button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
+    {drafted && <p className="muted">Draft copied to Conversation. Review it and select an execution mode before starting the new task.</p>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
       <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??

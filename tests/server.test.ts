@@ -157,6 +157,16 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal(store.run(liveTask.runId).tasks[0].reasonCode,'user_interrupted');
+    const amendmentUrl=`/api/runs/${liveTask.runId}/amendments`;
+    const amendment={id:'fixture-scope-one',content:'Add a second verification step.'};
+    assert.equal((await app.inject({method:'POST',url:amendmentUrl,headers,
+      payload:{...amendment,unexpected:true}})).statusCode,400);
+    assert.equal((await app.inject({method:'POST',url:amendmentUrl,headers,payload:amendment})).statusCode,200);
+    assert.equal((await app.inject({method:'POST',url:amendmentUrl,headers,payload:amendment})).statusCode,200);
+    assert.equal((await app.inject({method:'POST',url:amendmentUrl,headers,
+      payload:{id:amendment.id,content:'Different scope'}})).statusCode,409);
+    assert.equal((await app.inject({method:'GET',url:amendmentUrl,headers})).json().length,1);
+    assert.equal(store.run(liveTask.runId).originalRequest,'Interrupt this fixture task');
     const composed=(await app.inject({method:'POST',url:'/api/runs',headers,
       payload:{projectId,request:'Compose this fixture task',key:'interrupt-mode4',mode:4}})).json();
     await new Promise<void>((resolve,reject)=>{

@@ -16,6 +16,8 @@ export const commandSchemas = {
     ['projectId', 'request', 'key', 'mode']),
   answerHuman: object({ answer: text(4000) }, ['answer']),
   retryRun: object({ key: text(200) }, ['key']),
+  proposeAmendment: object({ id: { ...text(100), pattern: '^[a-zA-Z0-9_-]+$' },
+    content: text(4000) }, ['id', 'content']),
   applyRun: object({ expectedHead: { ...text(40), maxLength: 40, pattern: '^[0-9a-f]{40}$' },
     expectedCandidate: { ...text(40), maxLength: 40, pattern: '^[0-9a-f]{40}$' },
     confirmation: { const: 'APPLY' } }, ['expectedHead', 'expectedCandidate', 'confirmation'])

@@ -241,6 +241,34 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return store.run((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown run' }); }
   });
+  app.get('/api/runs/:id/amendments', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    return store.db.prepare(`SELECT id,run_id AS runId,content,created_at AS createdAt,'proposed' AS status
+      FROM scope_amendments WHERE run_id=? ORDER BY rowid DESC LIMIT 100`).all(run.id);
+  });
+  app.post('/api/runs/:id/amendments', { schema: { body: commandSchemas.proposeAmendment } },
+    async (request, reply) => {
+      let run: ReturnType<Store['run']>, id:string, content:string;
+      try { run = store.run((request.params as any).id);
+        id = stringField(request.body,'id',100); content = stringField(request.body,'content',4000); }
+      catch (error) { return reply.code(400).send({ error: String(error) }); }
+      const existing = store.db.prepare('SELECT run_id AS runId,content,created_at AS createdAt FROM scope_amendments WHERE id=?')
+        .get(id) as {runId:string;content:string;createdAt:string}|undefined;
+      if (existing) {
+        if (existing.runId!==run.id || existing.content!==content)
+          return reply.code(409).send({error:'scope amendment ID conflict'});
+        return {id,...existing,status:'proposed'};
+      }
+      const createdAt=new Date().toISOString();
+      store.transaction(()=>{
+        store.db.prepare('INSERT INTO scope_amendments VALUES (?,?,?,?)').run(id,run.id,content,createdAt);
+        store.appendEvent(run.projectId,run.id,run.tasks[0]?.id??null,'scope.amendment_proposed','human',
+          {amendmentId:id});
+      });
+      return {id,runId:run.id,content,createdAt,status:'proposed'};
+    });
   app.get('/api/runs/:id/inspection', async (request, reply) => {
     let runId: string;
     try { runId = store.run((request.params as any).id).id; }
