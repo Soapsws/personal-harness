@@ -83,6 +83,31 @@ test('Mode 1 pauses before an agent turn when shared quota reserve is reached', 
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 1 resumes an answered quota pause before its worker turn across restart', async () => {
+  const f = fixture(); let store = new Store(loadConfig({ dataDir: f.dataDir }));
+  try {
+    class PausingBackend extends MockModeBackend {
+      samples = 0;
+      async readQuota() { this.samples++; return { observedAt: new Date().toISOString(), source: 'fixture',
+        windows: [{ id: 'primary', usedPercent: this.samples === 1 ? 0 : 100,
+          resetsAt: null, durationMins: null }] }; }
+    }
+    const project = store.registerProject(f.repo), backend = new PausingBackend(defaultMode1Decision);
+    const paused = await new Mode1Controller(store, backend).run(project, 'Change value to new', 'resume-quota');
+    assert.equal(paused.tasks[0].state, 'AWAITING_USER');
+    assert.deepEqual(backend.roles, ['context']);
+    const request = store.db.prepare('SELECT id FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(paused.tasks[0].id) as { id: string };
+    store.answerUser(request.id, 'Quota has reset; continue.');
+    store.close(); store = new Store(loadConfig({ dataDir: f.dataDir }));
+    const resumedBackend = new PausingBackend(defaultMode1Decision, { file: 'value.txt', content: 'new\n' });
+    const resumed = await new Mode1Controller(store, resumedBackend).resume(paused.id);
+    assert.equal(resumed.tasks[0].state, 'SATISFIED');
+    assert.equal(resumed.tasks[0].id, paused.tasks[0].id);
+    assert.deepEqual(resumedBackend.roles, ['worker']);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 1 cannot accept a merely completed but incomplete worker report', async () => {
   const f = fixture(); const store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {

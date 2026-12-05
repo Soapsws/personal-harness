@@ -108,4 +108,62 @@ export class Mode1Controller {
       throw error;
     }
   }
+  async resume(runId: string) {
+    const run = this.store.run(runId), task = run.tasks[0], taskId = task.id;
+    if (task.phase !== 'mode1' || task.state !== 'AWAITING_USER' || task.selectedMode !== 1 ||
+      task.reasonCode !== 'budget_exhausted' || !task.workspacePath || task.candidateCommit)
+      throw new Error('Mode 1 resume requires a quota-paused routed worker task');
+    const answer = this.store.db.prepare(`SELECT status,resume_state FROM human_requests WHERE task_id=?
+      ORDER BY rowid DESC LIMIT 1`).get(taskId) as any;
+    if (!answer || answer.status !== 'answered' || answer.resume_state !== 'RUNNING')
+      throw new Error('Mode 1 resume requires an answer to the current worker pause');
+    if (this.store.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(taskId))
+      throw new Error('uncertain active invocation prevents Mode 1 resume');
+    if (git(task.workspacePath, 'status', '--porcelain'))
+      throw new Error('dirty Mode 1 workspace requires reconciliation before resume');
+    const decision = this.store.routing(taskId).decision;
+    this.store.checkpoint(taskId, 'mode1_resuming', { workspacePath: task.workspacePath });
+    this.store.transition(taskId, 'AWAITING_USER', 'RUNNING');
+    let invocationId: string | null = null;
+    try {
+      await new ResourceService(this.store).admitTurn(runId, taskId, 'worker', this.backend.readQuota?.bind(this.backend));
+      invocationId = this.store.recordInvocation(taskId, 'worker', 'mode', 'running');
+      const rawReport = await this.backend.implementMode1({ taskId, request: run.originalRequest,
+        workspacePath: task.workspacePath, acceptanceCriteria: decision.acceptanceCriteria,
+        artifactRefs: decision.artifactRefs });
+      this.captureTelemetry(run.projectId, runId, taskId, invocationId);
+      const report = validateWorkerReport(rawReport);
+      this.store.finishInvocation(invocationId, report.turnStatus); invocationId = null;
+      if (report.turnStatus !== 'completed' || !report.complete || !report.satisfactory || report.blocker !== null || !report.checks.length) {
+        this.store.checkpoint(taskId, 'worker_blocked', { report });
+        this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
+        return this.store.run(runId);
+      }
+      const fingerprint = candidateFingerprint(task.workspacePath);
+      if (!fingerprint.hasChanges) throw new Error('resumed Mode 1 worker produced no candidate changes');
+      this.store.checkpoint(taskId, 'candidate_pending', { fingerprint, report });
+      git(task.workspacePath, 'add', '-A');
+      git(task.workspacePath, '-c', 'user.name=Personal Harness', '-c', 'user.email=personal-harness@local.invalid',
+        'commit', '-qm', `Mode 1 candidate ${runId}`);
+      const commit = git(task.workspacePath, 'rev-parse', 'HEAD');
+      if (git(task.workspacePath, 'status', '--porcelain')) throw new Error('candidate worktree is not clean after commit');
+      this.store.setCandidateCommit(taskId, commit);
+      this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+      this.store.recordMode1Evidence(taskId, commit, { report, fingerprint });
+      this.store.checkpoint(taskId, 'mode1_accepted', { commit, fingerprint });
+      this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode1_completed');
+      return this.store.run(runId);
+    } catch (error) {
+      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      const state = this.store.task(taskId).state;
+      if (error instanceof ResourceAdmissionError) {
+        this.store.requestUser(taskId, `Mode 1 resource admission paused: ${error.message}`);
+        this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        return this.store.run(runId);
+      }
+      if (state === 'RUNNING' || state === 'VERIFYING') this.store.transition(taskId, state, 'FAILED', 'invalid_result');
+      this.store.appendEvent(run.projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });
+      throw error;
+    }
+  }
 }
