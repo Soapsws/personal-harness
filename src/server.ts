@@ -17,8 +17,11 @@ import { Mode4Controller } from './mode4.ts';
 import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
 import { ApplyService } from './apply.ts';
 import { runJanitorTick } from './janitor-runner.ts';
+import { ConversationService } from './conversations.ts';
+import { ResourceAdmissionError, ResourceService } from './resources.ts';
 
-type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock' };
+type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
+  conversationId?: string };
 const safeEqual = (a: string, b: string) => {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
@@ -36,7 +39,10 @@ const stringField = (body: any, name: string, max: number) => {
   return value;
 };
 
-export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex')) {
+type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'close'> &
+  Partial<Pick<CodexModeBackend, 'drainTelemetry'>>;
+export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
+  openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open()) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   await app.register(websocket);
   const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
@@ -87,11 +93,90 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
+  app.get('/api/conversations', async (request, reply) => {
+    try { return new ConversationService(store).list(stringField(request.query, 'projectId', 200)); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.post('/api/conversations', async (request, reply) => {
+    try { return new ConversationService(store).create(stringField(request.body, 'projectId', 200),
+      (request.body as any)?.title ?? 'New conversation'); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/conversations/:id', async (request, reply) => {
+    try { return new ConversationService(store).read((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown conversation' }); }
+  });
+  app.post('/api/conversations/:id/messages', async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    const service = new ConversationService(store);
+    let conversation: ReturnType<ConversationService['read']>, message: string, messageId: string;
+    try {
+      conversation = service.read((request.params as any).id);
+      message = stringField(request.body, 'message', 32_000);
+      messageId = stringField(request.body, 'messageId', 100);
+      const prior = store.db.prepare('SELECT conversation_id,role,content,run_id FROM conversation_messages WHERE id=?')
+        .get(messageId) as any;
+      if (prior) {
+        if (prior.conversation_id !== conversation.id || prior.role !== 'user' || prior.content !== message)
+          throw new Error('message ID conflict');
+        return reply.code(202).send({ runId: prior.run_id, messageId, active: activeRuns.has(prior.run_id) });
+      }
+    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    let backend: DiscussionBackend;
+    try { backend = await openDiscussion(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
+    service.append(conversation.id, messageId, 'user', message, created.runId);
+    const job = (async () => {
+      const taskId = created.taskId, runId = created.runId;
+      let invocationId: string | null = null;
+      try {
+        store.transition(taskId, 'CREATED', 'READY');
+        store.transition(taskId, 'READY', 'RUNNING', 'started');
+        await new ResourceService(store).admitTurn(runId, taskId, 'communicative', backend.readQuota.bind(backend));
+        invocationId = store.recordInvocation(taskId, 'communicative', 'codex', 'running');
+        const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
+          history: conversation.messages.map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
+        const telemetry = backend.drainTelemetry?.();
+        if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
+        if (telemetry) {
+          const counts: Record<string,number> = {};
+          for (const event of telemetry.events) {
+            if (event.method === 'item/agentMessage/delta') counts[event.method] = (counts[event.method] ?? 0) + 1;
+            else store.appendEvent(conversation.projectId, runId, taskId, 'backend.event', 'codex', event);
+          }
+          if (Object.keys(counts).length) store.appendEvent(conversation.projectId, runId, taskId,
+            'backend.event_counts', 'codex', counts);
+          for (const tokens of telemetry.tokenSamples)
+            store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
+        }
+        store.finishInvocation(invocationId, 'completed'); invocationId = null;
+        store.transition(taskId, 'RUNNING', 'VERIFYING');
+        service.append(conversation.id, `${messageId}_reply`, 'assistant', answer, runId);
+        store.transition(taskId, 'VERIFYING', 'SATISFIED');
+      } catch (error) {
+        if (invocationId) store.finishInvocation(invocationId, 'failed');
+        const state = store.task(taskId).state;
+        if (error instanceof ResourceAdmissionError) {
+          store.requestUser(taskId, `Communicative turn paused: ${error.message}`);
+          store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        } else {
+          store.appendEvent(conversation.projectId, runId, taskId, 'conversation.error', 'engine', { message: String(error) });
+          store.transition(taskId, state, 'FAILED', 'invalid_result');
+        }
+      }
+    })();
+    activeRuns.set(created.runId, job);
+    void job.finally(async () => { activeRuns.delete(created.runId); await backend.close(); });
+    return reply.code(202).send({ runId: created.runId, messageId, active: true });
+  });
   app.get('/api/runs', async (request, reply) => {
     const projectId = (request.query as any)?.projectId;
     try {
       store.projectPath(projectId);
-      const ids = store.db.prepare('SELECT id FROM runs WHERE project_id=? ORDER BY created_at DESC LIMIT 100')
+      const ids = store.db.prepare(`SELECT r.id FROM runs r JOIN tasks t ON t.run_id=r.id
+        WHERE r.project_id=? AND t.parent_id IS NULL AND t.phase!='conversation'
+        ORDER BY r.created_at DESC LIMIT 100`)
         .all(projectId) as Array<{ id: string }>;
       return ids.map(row => store.run(row.id));
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
@@ -223,14 +308,20 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try {
       input = { projectId: stringField(request.body, 'projectId', 200),
         request: stringField(request.body, 'request', 32000), key: stringField(request.body, 'key', 200),
-        mode: (request.body as any)?.mode };
+        mode: (request.body as any)?.mode, conversationId: (request.body as any)?.conversationId };
       if (![1, 2, 3, 4, 'mock'].includes(input.mode)) throw new Error('invalid mode');
       store.projectPath(input.projectId);
+      if (input.conversationId !== undefined) {
+        const conversation = new ConversationService(store).read(stringField(request.body, 'conversationId', 200));
+        if (conversation.projectId !== input.projectId) throw new Error('conversation belongs to another project');
+      }
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
     const operation = `${input.projectId}:${input.key}`;
     if (active.has(operation)) {
       const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
         .get(input.projectId, input.key) as { id: string } | undefined;
+      if (row && input.conversationId)
+        new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     }
     let backend: CodexModeBackend | undefined;
@@ -243,6 +334,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         : new Mode4Controller(store, backend!, new Mode4CodexLeaves(store)).run(input.projectId, input.request, input.key, 4);
       const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
         .get(input.projectId, input.key) as { id: string } | undefined;
+      if (row && input.conversationId)
+        new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
       active.set(operation, job);
       if (row) activeRuns.set(row.id, job);
       void job.catch(error => {

@@ -9,6 +9,8 @@ type Task = { id: string; state: string; phase: string; selectedMode: number | n
   candidateCommit: string | null; reasonCode: string | null };
 type Run = { id: string; projectId: string; originalRequest: string; state: string; createdAt: string; tasks: Task[] };
 type Project = { id: string; repoPath: string; createdAt: string };
+type Conversation = {id:string;projectId:string;title:string;createdAt:string;updatedAt:string;
+  messages:Array<{id:string;role:'user'|'assistant';content:string;runId:string|null;runState:string|null;createdAt:string}>};
 type Event = { id: string; sequence: number; at: string; projectId: string; runId: string | null;
   taskId: string | null; type: string; source: string; payload: Record<string, unknown> };
 type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
@@ -23,16 +25,19 @@ type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;st
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
-type View = { projectId: string | null; runId: string | null; projects: Project[]; runs: Run[]; run: Run | null;
+type View = { projectId: string | null; runId: string | null; conversationId:string|null;
+  conversations:Conversation[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
   addEvents: (events: Event[]) => void };
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
-  runId: localStorage.getItem('harness-run'), projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
+  runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
+  conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
     if ('projectId' in patch) patch.projectId ? localStorage.setItem('harness-project', patch.projectId) : localStorage.removeItem('harness-project');
     if ('runId' in patch) patch.runId ? localStorage.setItem('harness-run', patch.runId) : localStorage.removeItem('harness-run');
+    if ('conversationId' in patch) patch.conversationId ? localStorage.setItem('harness-conversation',patch.conversationId):localStorage.removeItem('harness-conversation');
     set(patch);
   },
   addEvents: incoming => set(state => {
@@ -50,6 +55,10 @@ const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
 const time = (date: string) => new Date(date).toLocaleTimeString();
 const loadProjects = async () => useView.getState().set({ projects: await request<Project[]>('/api/projects') });
 const loadRuns = async (projectId: string) => useView.getState().set({ runs: await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`) });
+const loadConversations = async (projectId:string) => useView.getState().set({conversations:await request<Conversation[]>(
+  `/api/conversations?projectId=${encodeURIComponent(projectId)}`)});
+const loadConversation = async (id:string) => useView.getState().set({conversation:await request<Conversation>(
+  `/api/conversations/${encodeURIComponent(id)}`)});
 const loadRun = async (runId: string) => useView.getState().set({ run: await request<Run>(`/api/runs/${encodeURIComponent(runId)}`) });
 const loadInspection = async (runId: string) => useView.getState().set({ inspection: await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`) });
 const loadArtifacts = async (projectId: string) => useView.getState().set({ artifacts: await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`) });
@@ -59,7 +68,7 @@ const loadApplyPreview = async (runId:string) => useView.getState().set({applyPr
   `/api/runs/${encodeURIComponent(runId)}/apply-preview`)});
 
 function useConnection() {
-  const projectId = useView(v => v.projectId), runId = useView(v => v.runId);
+  const projectId = useView(v => v.projectId), runId = useView(v => v.runId), conversationId=useView(v=>v.conversationId);
   useEffect(() => { void loadProjects().catch(error => useView.getState().set({ error: String(error) })); }, []);
   useEffect(() => {
     if (!projectId) return;
@@ -67,6 +76,7 @@ function useConnection() {
     useView.getState().set({ events: [], connected: false });
     const start = async () => {
       await loadRuns(projectId);
+      await loadConversations(projectId);
       await loadArtifacts(projectId);
       let after = useView.getState().events.at(-1)?.sequence ?? 0;
       while (!closed) {
@@ -87,6 +97,9 @@ function useConnection() {
           void loadRuns(projectId);
           const selected = useView.getState().runId;
           if (selected) { void loadRun(selected); void loadInspection(selected); void loadDiff(selected); void loadApplyPreview(selected); }
+          const chat=useView.getState().conversationId;
+          if(chat) void loadConversation(chat);
+          void loadConversations(projectId);
           void loadArtifacts(projectId);
         }, 250);
       };
@@ -100,20 +113,29 @@ function useConnection() {
     void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
       .catch(error => useView.getState().set({ error: String(error) }));
   } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
+  useEffect(()=>{if(conversationId) void loadConversation(conversationId).catch(error=>useView.getState().set({error:String(error)}));
+    else useView.getState().set({conversation:null});},[conversationId]);
 }
 
 function ProjectPanel() {
   const projects = useView(v => v.projects), projectId = useView(v => v.projectId), runs = useView(v => v.runs);
+  const conversations=useView(v=>v.conversations),conversationId=useView(v=>v.conversationId);
   const runId = useView(v => v.runId), set = useView(v => v.set);
   const [path, setPath] = useState('');
   const register = async () => {
     try { const row = await request<{projectId:string}>('/api/projects', { method: 'POST', body: JSON.stringify({repoPath:path}) });
-      await loadProjects(); set({ projectId: row.projectId, runId: null }); setPath(''); }
+      await loadProjects(); set({ projectId: row.projectId, runId: null, conversationId:null }); setPath(''); }
     catch (error) { set({ error: String(error) }); }
   };
+  const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
+    method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
+    await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
   return <div className="panel pad"><h2>Projects</h2><div className="inline"><input aria-label="Repository path" placeholder="/path/to/git/repo" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
     <div className="section-label">REGISTERED</div>{projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
-      onClick={() => set({ projectId: project.id, runId: null })}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
+      onClick={() => set({ projectId: project.id, runId: null, conversationId:null })}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
+    <div className="section-label">CONVERSATIONS <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
+    {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
+      onClick={()=>set({conversationId:item.id,runId:null})}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
     <div className="section-label">RUNS</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
       onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code></span><small>{run.originalRequest}</small></button>)}
   </div>;
@@ -121,26 +143,43 @@ function ProjectPanel() {
 
 function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
+  const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
   const [prompt, setPrompt] = useState(''), [mode, setMode] = useState<string>('mock'), [busy, setBusy] = useState(false);
+  const ensureConversation=async()=>{
+    if(conversationId)return conversationId;
+    const created=await request<Conversation>('/api/conversations',{method:'POST',body:JSON.stringify({
+      projectId,title:prompt.trim().slice(0,80) || 'New conversation'})});
+    if(projectId) await loadConversations(projectId);
+    set({conversationId:created.id});return created.id;
+  };
+  const ask=async()=>{if(!projectId||!prompt.trim()||busy)return;setBusy(true);
+    try{const id=await ensureConversation();await request(`/api/conversations/${encodeURIComponent(id)}/messages`,{
+      method:'POST',body:JSON.stringify({message:prompt,messageId:crypto.randomUUID()})});
+      setPrompt('');await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
   const submit = async () => {
     if (!projectId || !prompt.trim() || busy) return;
     setBusy(true);
-    try { const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
-      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode) }) });
-      set({ runId: started.runId }); setPrompt(''); await loadRuns(projectId); }
+    try { const id=await ensureConversation();const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
+      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode),conversationId:id }) });
+      set({ runId: started.runId }); setPrompt(''); await Promise.all([loadRuns(projectId),loadConversation(id)]); }
     catch (error) { set({ error: String(error) }); } finally { setBusy(false); }
   };
   return <div className="conversation"><div className="transcript">
-    {run ? <><div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>
+    {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
+      <div className="section-label">{message.role.toUpperCase()} · {time(message.createdAt)}{message.runId?` · RUN ${short(message.runId)}`:''}</div>
+      {message.content}{message.runState && <p>{message.runState}</p>}</div>)}
+    {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
+      <div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>}
       <div className="message system"><div className="section-label">RUN {short(run.id)}</div><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b>
       {run.tasks.map(task => <p key={task.id}>{task.phase} · {task.state}{task.reasonCode ? ` · ${task.reasonCode}` : ''}</p>)}
       {run.tasks.some(task=>task.candidateCommit) && <p>Candidate: <code>{run.tasks.find(task=>task.candidateCommit)?.candidateCommit}</code></p>}</div></>
-      : <div className="empty">Select a run to inspect it, or submit a new task below.</div>}
+      : !conversation?.messages.length && <div className="empty">Ask a question, or start a task in the selected repository.</div>}
     </div><div className="composer"><textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
       onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="mock">Mock demonstration</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
       <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
-      <button disabled={!projectId || !prompt.trim() || busy} onClick={submit}>{busy?'Starting…':'Run task'}</button></div></div></div>;
+      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
+      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit()}>{busy?'Starting…':'Run task'}</button></div></div></div>;
 }
 
 function GraphPanel() {

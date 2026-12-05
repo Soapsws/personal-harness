@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 14) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 15) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -281,6 +281,19 @@ export class Store {
       if (!columns.has('last_input_hash')) this.db.exec('ALTER TABLE maintenance_schedules ADD COLUMN last_input_hash TEXT');
       this.db.exec('PRAGMA user_version = 14;');
     }
+    if (version < 15) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conversation_messages (
+        id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        role TEXT NOT NULL, content TEXT NOT NULL, run_id TEXT REFERENCES runs(id), created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS conversation_project ON conversations(project_id,updated_at);
+      CREATE INDEX IF NOT EXISTS conversation_message_order ON conversation_messages(conversation_id,created_at);
+      PRAGMA user_version = 15;
+    `);
   }
 
   transaction<T>(fn: () => T): T {

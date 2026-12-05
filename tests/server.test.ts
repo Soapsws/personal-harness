@@ -14,7 +14,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
   writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
   const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
-  const { app } = await buildServer(store, 'test-secret');
+  let discussionTurns = 0;
+  const { app } = await buildServer(store, 'test-secret', async () => ({
+    readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [], source: 'test' }), close: async () => {},
+    communicate: async () => { discussionTurns++; return 'The fixture is ready.'; }
+  }));
   const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
     authorization: 'Bearer test-secret' };
   try {
@@ -31,6 +35,21 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
+    const conversation = (await app.inject({method:'POST',url:'/api/conversations',headers,
+      payload:{projectId,title:'Fixture discussion'}})).json();
+    const message = await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'Is the fixture ready?',messageId:'message-one'}});
+    assert.equal(message.statusCode, 202);
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('discussion did not complete')),3000);
+      const check=setInterval(()=>{if(store.run(message.json().runId).state==='SATISFIED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    const transcript=(await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json();
+    assert.deepEqual(transcript.messages.map((row:any)=>row.content),['Is the fixture ready?','The fixture is ready.']);
+    assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'Is the fixture ready?',messageId:'message-one'}})).json().runId,message.json().runId);
+    assert.equal(discussionTurns,1);
     await app.ready();
     const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
     const received = new Promise<any>((resolve, reject) => {
@@ -41,10 +60,12 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       });
     });
     const started = await app.inject({ method: 'POST', url: '/api/runs', headers,
-      payload: { projectId, request: 'Say hello', key: 'one', mode: 'mock' } });
+      payload: { projectId, request: 'Say hello', key: 'one', mode: 'mock', conversationId: conversation.id } });
     assert.equal(started.statusCode, 202);
     const runId = started.json().runId;
     assert.ok(runId);
+    assert.ok((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
+      .messages.some((row:any)=>row.runId===runId && row.content==='Say hello'));
     assert.equal((await received).runId, runId);
     socket.terminate();
     await new Promise<void>((resolve, reject) => {
