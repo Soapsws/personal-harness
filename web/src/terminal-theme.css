@@ -1,4 +1,4 @@
-/* Monochrome workstation surface. Color signals state and keyboard focus only. */
+/* Quiet structure; protocol and state terms carry the neon color. */
 :root {
   color-scheme: dark;
   font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -87,6 +87,16 @@ footer { height: 19px; padding: 0 10px; color: var(--dim); background: #080a0b; 
 .state.satisfied { color: var(--success); }
 .state.failed, .state.interrupted { color: var(--danger); }
 .state.awaiting_user { color: var(--warning); }
+.state.active, .state.running, .state.ready, .state.routing { color: #64dce6; }
+.protocol { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.tone-cyan { --tone: #62e0e8; color: var(--tone); }
+.tone-violet { --tone: #c7a5ff; color: var(--tone); }
+.tone-amber { --tone: #f5c971; color: var(--tone); }
+.tone-blue { --tone: #91b7ff; color: var(--tone); }
+.tone-green { --tone: #8ae6aa; color: var(--tone); }
+.tone-danger { --tone: #f092a0; color: var(--tone); }
+.tone-muted { --tone: #929b9e; color: var(--tone); }
+.mode-label { margin-left: 7px; font-size: 9px; font-style: normal; font-weight: 650; letter-spacing: .04em; }
 
 .transcript { padding: 8px 11px; }
 .message, .message.user, .message.assistant, .message.system {
@@ -112,6 +122,10 @@ footer { height: 19px; padding: 0 10px; color: var(--dim); background: #080a0b; 
 }
 .graph-node.satisfied { border-color: var(--success); }
 .graph-node.failed { border-color: var(--danger); }
+.graph-node.mode-1 { border-left-color: #62e0e8; }
+.graph-node.mode-2 { border-left-color: #c7a5ff; }
+.graph-node.mode-3 { border-left-color: #f5c971; }
+.graph-node.mode-4 { border-left-color: #91b7ff; }
 .graph-node.selected { outline: 1px solid var(--accent); outline-offset: 2px; }
 .graph-root { border-style: dashed; background: #0a0d0e; }
 .graph-detail, .inspector-focus { background: #0b0e0f; border: 1px solid #606a6d; border-radius: 0; box-shadow: none; }
@@ -130,9 +144,19 @@ footer { height: 19px; padding: 0 10px; color: var(--dim); background: #080a0b; 
   border-bottom: 1px solid var(--line-soft); font-size: 11px;
 }
 .event-row:nth-child(even) { background: transparent; }
+.event-row .protocol { color: var(--tone, var(--muted)); font-weight: 600; }
 .event-detail { padding: 7px; background: transparent; border-top: 1px solid var(--line); }
 .metric, .detail { gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line-soft); }
 .metric span { font-size: 10px; }
+.inspector-run { display: flex; align-items: baseline; gap: 9px; padding: 2px 0 7px; border-bottom: 1px solid var(--line); }
+.inspector-run code { color: #62e0e8; }
+.inspector-run span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #c8ced0; }
+.overview-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-bottom: 1px solid var(--line); }
+.overview-grid>div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 4px 7px 0; }
+.overview-grid small { color: var(--dim); font-size: 9px; letter-spacing: .05em; }
+.overview-grid b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.inspector-signals { display: flex; gap: 11px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.inspector-signals b { font-weight: 600; }
 .agent-row, .version-row { background: transparent; border-bottom-color: var(--line-soft); }
 .tabs { gap: 7px; margin-bottom: 7px; border-bottom: 1px solid var(--line); }
 .tabs button { padding: 4px 1px; border: 0; border-bottom: 1px solid transparent; }

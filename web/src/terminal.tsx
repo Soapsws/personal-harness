@@ -48,6 +48,18 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
 };
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
 const time = (date: string) => new Date(date).toLocaleTimeString();
+const modeName = (mode:number|null) => ({1:'DIRECT',2:'REVIEW',3:'ADVERSARIAL',4:'COMPOSITION'}[mode??0]??'MOCK');
+const modeTone = (mode:number|null) => ({1:'tone-cyan',2:'tone-violet',3:'tone-amber',4:'tone-blue'}[mode??0]??'tone-green');
+const eventTone = (type:string) => {
+  const category=type.split('.')[0];
+  if(category==='run' && /error|interrupt/.test(type))return 'tone-danger';
+  if(['run','task','routing','loop'].includes(category))return 'tone-cyan';
+  if(['review','thread','mode2'].includes(category))return 'tone-violet';
+  if(['adversarial','energy','mode3','human','context'].includes(category))return 'tone-amber';
+  if(['resource','backend','mode4'].includes(category))return 'tone-blue';
+  if(['artifact','candidate','memory','mock','fixture'].includes(category))return 'tone-green';
+  return 'tone-muted';
+};
 const loadProjects = async () => {const projects=await request<Project[]>('/api/projects');
   const state=useView.getState();
   if(!state.projectId || !projects.some(project=>project.id===state.projectId))
@@ -58,7 +70,8 @@ const loadRuns = async (projectId: string) => {const raw=await request<unknown>(
   if(!Array.isArray(raw) || !raw.every(isApiRun) || raw.some(run=>run.projectId!==projectId))
     throw new Error('invalid project run list');
   const runs:Run[]=raw;
-  if(useView.getState().projectId===projectId)useView.getState().set({runs});};
+  if(useView.getState().projectId===projectId){const state=useView.getState();
+    state.set({runs,...(!state.runId && runs.length?{runId:runs[0].id}:{})});}};
 const loadConversations = async (projectId:string) => {const raw=await request<unknown>(
   `/api/conversations?projectId=${encodeURIComponent(projectId)}`);
   if(!Array.isArray(raw) || !raw.every(isApiConversationSummary) ||
@@ -170,7 +183,9 @@ function ProjectPanel() {
     {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
       onClick={()=>set({conversationId:item.id,runId:null})}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
     <div className="section-label">RUNS</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
-      onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code></span><small>{run.originalRequest}</small></button>)}
+      onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code>
+      <em className={`protocol mode-label ${modeTone(run.tasks[0]?.selectedMode??null)}`}>{modeName(run.tasks[0]?.selectedMode??null)}</em></span>
+      <small>{run.originalRequest}</small></button>)}
   </div>;
 }
 
@@ -311,7 +326,9 @@ function EventPanel() {
     <div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
       {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <button key={event.id}
         className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
-        onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time><span>{event.type}</span><small>{event.source}</small></button>; })}
+        onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time>
+        <span className={`protocol ${eventTone(event.type)}`}>{event.type}</span>
+        <small className={`protocol ${event.source==='mock'?'tone-green':event.source==='engine'?'tone-muted':'tone-blue'}`}>{event.source}</small></button>; })}
     </div></div>{selected && <div className="event-detail"><div><strong>{selected.type}</strong><button className="subtle"
       aria-label="Close event detail" onClick={()=>setSelectedId(null)}>×</button></div>
       <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {selected.source}</small>
@@ -327,8 +344,23 @@ function InspectorPanel() {
   const handoffs=inspection?.handoffs.filter(item=>item.taskId===invocation?.taskId && item.role===invocation?.role)??[];
   const taskEvents=events.filter(event=>event.taskId===invocation?.taskId).slice(-15);
   const selected = events.filter(e=>e.runId===run?.id);
-  return <div className="panel pad"><h2>Inspector</h2>{run ? <><div className="metric"><span>RUN</span><code>{run.id}</code></div>
-    <div className="metric"><span>STATE</span><b>{run.state}</b></div><div className="metric"><span>EVENTS IN CACHE</span><b>{selected.length}</b></div>
+  const primary=run?.tasks.find(task=>!task.parentId);
+  const completed=run?.tasks.filter(task=>['SATISFIED','FAILED','INTERRUPTED'].includes(task.state)).length??0;
+  const openFindings=inspection?.findings.filter(item=>item.status==='open').length??0;
+  const pending=inspection?.humanRequests.filter(item=>item.status==='pending').length??0;
+  const latest=selected.at(-1);
+  return <div className="panel pad"><h2>Run inspector</h2>{run ? <>
+    <div className="inspector-run"><code title={run.id}>{short(run.id)}</code><span title={run.originalRequest}>{run.originalRequest}</span></div>
+    <div className="overview-grid">
+      <div><small>STATE</small><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b></div>
+      <div><small>PROTOCOL</small><b className={`protocol ${modeTone(primary?.selectedMode??null)}`}>{modeName(primary?.selectedMode??null)}</b></div>
+      <div><small>TASKS</small><b>{completed}/{run.tasks.length} final</b></div>
+      <div><small>AGENTS</small><b>{inspection?.invocations.length??0}</b></div>
+      <div><small>TESTS</small><b className="tone-green">{inspection?.tests.length??0}</b></div>
+      <div><small>FINDINGS</small><b className={openFindings?'tone-danger':''}>{openFindings} open</b></div>
+    </div>
+    <div className="inspector-signals"><span>{selected.length} events</span><span>{pending} waiting</span>
+      <span title={latest?.type??''}>Latest: <b className={`protocol ${eventTone(latest?.type??'')}`}>{latest?.type??'—'}</b></span></div>
     {inspection?.sourceAmendment && <div className="detail stack"><b>Follow-up to run {short(inspection.sourceAmendment.sourceRunId)}</b>
       <small>Scope change: {inspection.sourceAmendment.content}</small></div>}
     {invocation && <div className="inspector-focus"><button className="subtle close" aria-label="Clear agent selection"
@@ -348,8 +380,11 @@ function InspectorPanel() {
         <small>No task events in the recent cache.</small>}
       <small>Public role transcript unavailable; showing recorded status and evidence.</small></div>}
     <div className="section-label">TASKS</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
-      <span>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
-      {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}</>:
+      <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
+      {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}
+    {!!inspection?.invocations.length && <><div className="section-label">RECENT AGENTS</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
+      <span className="tone-violet">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
+    {primary?.candidateCommit && <div className="metric"><span>CANDIDATE</span><code>{short(primary.candidateCommit)}</code></div>}</>:
     <div className="empty">Select a run to inspect its tasks and evidence.</div>}</div>;
 }
 
@@ -532,21 +567,22 @@ const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph:
 const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
   events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
   memory:'Memory', testing:'Tests', controls:'Controls', code:'Codebase' };
-const layoutKey = (compact:boolean) => compact?'personal-harness-layout-compact-v5':'personal-harness-layout-v5';
+const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v6':
+  wide?'personal-harness-layout-wide-v6':'personal-harness-layout-v6';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
   const [visible, setVisible] = useState<string[]>([]);
   const [activePanelId,setActivePanelId]=useState<string|null>(null),[maximized,setMaximized]=useState(false);
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
-  const compactRef=useRef(compact),rebuilding=useRef(false);
+  const compactRef=useRef(compact),wideRef=useRef(window.matchMedia('(min-width:1500px)').matches),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
   const run=useView(v=>v.run),eventCount=useView(v=>v.events.length);
   const error=useView(v=>v.error), set=useView(v=>v.set);
   const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
     rebuilding.current=true;
     try{
-      if(!reset){const saved=JSON.parse(localStorage.getItem(layoutKey(nextCompact))??'null');
+      if(!reset){const saved=JSON.parse(localStorage.getItem(layoutKey(nextCompact,wideRef.current))??'null');
         if(saved?.version===1){dock.fromJSON(saved.layout);setVisible(dock.panels.map(panel=>panel.id));return;}}
       dock.clear();
       if(nextCompact){
@@ -560,9 +596,17 @@ export function App() {
         dock.addPanel({id:'graph',component:'graph',title:labels.graph,position:{referencePanel:'conversation',direction:'right'}});
         dock.addPanel({id:'events',component:'events',title:labels.events,initialHeight:300,position:{referencePanel:'conversation',direction:'below'}});
         dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,initialHeight:300,position:{referencePanel:'graph',direction:'below'}});
+        if(wideRef.current){
+          dock.addPanel({id:'agents',component:'agents',title:labels.agents,position:{referencePanel:'graph',direction:'right'}});
+          dock.addPanel({id:'resources',component:'resources',title:labels.resources,initialHeight:300,
+            position:{referencePanel:'agents',direction:'below'}});
+        }
         requestAnimationFrame(()=>{
           dock.getPanel('projects')?.group.api.setSize({width:220});
-          dock.getPanel('graph')?.group.api.setSize({width:Math.min(620,Math.max(300,window.innerWidth*.38))});
+          if(wideRef.current){
+            dock.getPanel('agents')?.group.api.setSize({width:300});
+            dock.getPanel('graph')?.group.api.setSize({width:420});
+          }else dock.getPanel('graph')?.group.api.setSize({width:Math.min(620,Math.max(300,window.innerWidth*.38))});
         });
       }
       setVisible(dock.panels.map(panel=>panel.id));
@@ -579,12 +623,16 @@ export function App() {
     dock.onDidActivePanelChange(()=>setActivePanelId(dock.activePanel?.id??null));
     dock.onDidMaximizedGroupChange(()=>setMaximized(dock.hasMaximizedGroup()));
     dock.onDidLayoutChange(() => { if(rebuilding.current)return;
-      localStorage.setItem(layoutKey(compactRef.current),JSON.stringify({version:1,layout:dock.toJSON()}));
+      localStorage.setItem(layoutKey(compactRef.current,wideRef.current),JSON.stringify({version:1,layout:dock.toJSON()}));
       setVisible(dock.panels.map(p=>p.id)); });
   };
-  useEffect(()=>{const media=window.matchMedia('(max-width:800px)');const change=(event:MediaQueryListEvent)=>{
+  useEffect(()=>{const media=window.matchMedia('(max-width:800px)'),wideMedia=window.matchMedia('(min-width:1500px)');
+    const change=(event:MediaQueryListEvent)=>{
     compactRef.current=event.matches;setCompact(event.matches);if(api)restore(api,event.matches);
-  };media.addEventListener('change',change);return()=>media.removeEventListener('change',change);},[api]);
+    };const changeWide=(event:MediaQueryListEvent)=>{wideRef.current=event.matches;
+      if(api&&!compactRef.current)restore(api,false);};
+    media.addEventListener('change',change);wideMedia.addEventListener('change',changeWide);
+    return()=>{media.removeEventListener('change',change);wideMedia.removeEventListener('change',changeWide);};},[api]);
   const toggle = (id: keyof typeof panels) => { if (!api) return;
     const panel=api.getPanel(id); if (panel) {
       if(api.activePanel?.id===id)panel.api.close();else panel.api.setActive();
@@ -592,7 +640,7 @@ export function App() {
   const maximize=()=>{if(!api)return;if(api.hasMaximizedGroup())api.exitMaximizedGroup();
     else if(api.activePanel)api.maximizeGroup(api.activePanel);};
   const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
-  const reset = () => { localStorage.removeItem(layoutKey(compact));if(api)restore(api,compact,true); };
+  const reset = () => { localStorage.removeItem(layoutKey(compact,wideRef.current));if(api)restore(api,compact,true); };
   return <div className="app"><header className="topbar"><div className="brand"><img className="mark" src={logo} alt=""/><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
     <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
     <button className="subtle" disabled={!activePanelId} onClick={maximize}>{maximized?'Restore panel':'Maximize panel'}</button>

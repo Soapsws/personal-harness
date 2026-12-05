@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, useNodesInitialized, type Node, type Edge, type ReactFlowInstance } from '@xyflow/react';
 
-type GraphItem={nodeKey:string;kind:string;state:string;dependenciesJson:string};
-type TaskItem={id:string;phase:string;state:string;parentId:string|null};
+type GraphItem={nodeKey:string;kind:string;state:string;dependenciesJson:string;selectedMode:number|null};
+type TaskItem={id:string;phase:string;state:string;parentId:string|null;selectedMode:number|null};
 const dependencies=(item:GraphItem):string[]=>{try{const value:unknown=JSON.parse(item.dependenciesJson);
   return Array.isArray(value)?value.filter((key):key is string=>typeof key==='string'):[];
 }catch{return [];}};
@@ -45,8 +45,8 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
       const nodes:Node[]=visible.map(item=>{const layer=depths.get(item.nodeKey)??0;
         const index=layerIndex.get(layer)??0;layerIndex.set(layer,index+1);return {id:item.nodeKey,
         position:{x:220+layer*220,y:30+index*92},
-        data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}${collapsed.has(item.nodeKey)?' · collapsed':''}`},
-        className:`graph-node ${item.state.toLowerCase()} ${selectedKey===item.nodeKey?'selected':''}`};});
+        data:{label:`${item.nodeKey} · ${item.selectedMode?`M${item.selectedMode} · `:''}${item.kind} · ${item.state}${collapsed.has(item.nodeKey)?' · collapsed':''}`},
+        className:`graph-node mode-${item.selectedMode??'mock'} ${item.state.toLowerCase()} ${selectedKey===item.nodeKey?'selected':''}`};});
       const edges:Edge[]=visible.flatMap(item=>dependencies(item).filter(dep=>byKey.has(dep)&&!hidden.has(dep)).map(dep=>({
         id:`dependency:${dep}:${item.nodeKey}`,source:dep,target:item.nodeKey,type:'smoothstep',
         style:{stroke:'#7f9295',strokeWidth:1.5}})));
@@ -59,8 +59,8 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
     }
     const nodes:Node[]=tasks.map((task,index)=>({id:task.id,
       position:{x:20+(index%3)*200,y:30+Math.floor(index/3)*92},
-      data:{label:`${task.phase} · ${task.state}`},
-      className:`graph-node ${task.state.toLowerCase()} ${selectedKey===task.id?'selected':''}`}));
+      data:{label:`${task.selectedMode?`M${task.selectedMode} · `:''}${task.phase} · ${task.state}`},
+      className:`graph-node mode-${task.selectedMode??'mock'} ${task.state.toLowerCase()} ${selectedKey===task.id?'selected':''}`}));
     const edges:Edge[]=tasks.filter(task=>task.parentId).map(task=>({
       id:`${task.parentId}-${task.id}`,source:task.parentId!,target:task.id}));
     return {nodes,edges};
