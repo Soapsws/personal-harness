@@ -4,7 +4,8 @@ export type ApiTask = { id:string; state:string; phase:string; selectedMode:numb
   candidateCommit:string|null; reasonCode:string|null };
 export type ApiRun = { id:string; projectId:string; originalRequest:string; state:string; createdAt:string;
   tasks:ApiTask[] };
-export type ApiConversation = {id:string;projectId:string;title:string;createdAt:string;updatedAt:string;
+export type ApiConversationSummary = {id:string;projectId:string;title:string;createdAt:string;updatedAt:string};
+export type ApiConversation = ApiConversationSummary & {
   messages:Array<{id:string;role:'user'|'assistant';content:string;runId:string|null;runState:string|null;
     humanQuestion:string|null;createdAt:string}>};
 export type ApiEvent = {id:string;sequence:number;at:string;projectId:string;runId:string|null;

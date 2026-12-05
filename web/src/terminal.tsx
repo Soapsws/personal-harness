@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { create } from 'zustand';
-import type { ApiRun as Run, ApiConversation as Conversation, ApiEvent as Event,
+import type { ApiRun as Run, ApiConversation as Conversation, ApiConversationSummary as ConversationSummary, ApiEvent as Event,
   ApiInspection as Inspection } from '../../src/shared-api.ts';
 import { isApiEvent } from '../../src/shared-api.ts';
+import { isApiRun, isApiConversation, isApiConversationSummary, isApiInspection } from '../../src/read-validation.ts';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
@@ -17,7 +18,7 @@ type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;st
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
-  conversations:Conversation[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
+  conversations:ConversationSummary[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
   addEvents: (events: Event[]) => void };
@@ -51,26 +52,36 @@ const loadProjects = async () => {const projects=await request<Project[]>('/api/
   if(!state.projectId || !projects.some(project=>project.id===state.projectId))
     state.set({projects,projectId:null,runId:null,conversationId:null,error:null});
   else state.set({projects});};
-const loadRuns = async (projectId: string) => {const runs=await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
+const loadRuns = async (projectId: string) => {const raw=await request<unknown>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
+  if(!Array.isArray(raw) || !raw.every(isApiRun) || raw.some(run=>run.projectId!==projectId))
+    throw new Error('invalid project run list');
+  const runs:Run[]=raw;
   if(useView.getState().projectId===projectId)useView.getState().set({runs});};
-const loadConversations = async (projectId:string) => {const conversations=await request<Conversation[]>(
+const loadConversations = async (projectId:string) => {const raw=await request<unknown>(
   `/api/conversations?projectId=${encodeURIComponent(projectId)}`);
+  if(!Array.isArray(raw) || !raw.every(isApiConversationSummary) ||
+    raw.some(row=>row.projectId!==projectId))throw new Error('invalid project conversation list');
+  const conversations:ConversationSummary[]=raw;
   if(useView.getState().projectId===projectId)useView.getState().set({conversations});};
 const loadConversation = async (id:string) => {let conversation:Conversation;
-  try{conversation=await request<Conversation>(`/api/conversations/${encodeURIComponent(id)}`);}
+  try{const raw=await request<unknown>(`/api/conversations/${encodeURIComponent(id)}`);
+    if(!isApiConversation(raw))throw new Error('invalid conversation response');conversation=raw;}
   catch(error){if(String(error).includes('404') && useView.getState().conversationId===id){
     useView.getState().set({conversationId:null,conversation:null});return;}throw error;}
   const state=useView.getState();if(state.conversationId===id){
     if(conversation.projectId!==state.projectId)state.set({conversationId:null,conversation:null});
     else state.set({conversation});}};
 const loadRun = async (runId: string) => {let run:Run;
-  try{run=await request<Run>(`/api/runs/${encodeURIComponent(runId)}`);}
+  try{const raw=await request<unknown>(`/api/runs/${encodeURIComponent(runId)}`);
+    if(!isApiRun(raw))throw new Error('invalid run response');run=raw;}
   catch(error){if(String(error).includes('404') && useView.getState().runId===runId){
     useView.getState().set({runId:null,run:null});return;}throw error;}
   const state=useView.getState();if(state.runId===runId){
     if(run.projectId!==state.projectId)state.set({runId:null,run:null});
     else state.set({run});}};
-const loadInspection = async (runId: string) => {const inspection=await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`);
+const loadInspection = async (runId: string) => {const raw=await request<unknown>(`/api/runs/${encodeURIComponent(runId)}/inspection`);
+  if(!isApiInspection(raw))throw new Error('invalid run inspection response');
+  const inspection:Inspection=raw;
   if(useView.getState().runId===runId)useView.getState().set({inspection});};
 const loadArtifacts = async (projectId: string) => {const artifacts=await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`);
   if(useView.getState().projectId===projectId)useView.getState().set({artifacts});};

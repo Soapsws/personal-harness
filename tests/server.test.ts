@@ -10,6 +10,7 @@ import { buildServer } from '../src/server.ts';
 import { MemoryService } from '../src/memory.ts';
 import { UserInterruptionError } from '../src/spike.ts';
 import type { CodexModeBackend } from '../src/codex-mode-backend.ts';
+import { isApiRun, isApiConversation, isApiInspection } from '../src/read-validation.ts';
 
 test('loopback API authenticates, starts a mock run, and pages durable events', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-server-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -104,6 +105,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     const transcript=(await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json();
+    assert.ok(isApiConversation(transcript));
     assert.deepEqual(transcript.messages.map((row:any)=>row.content),['Is the fixture ready?','The fixture is ready.']);
     assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Is the fixture ready?',messageId:'message-one'}})).json().runId,message.json().runId);
@@ -235,7 +237,10 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       }, 20);
     });
     const run = await app.inject({ method: 'GET', url: `/api/runs/${runId}`, headers });
+    assert.ok(isApiRun(run.json()));
     assert.equal(run.json().state, 'SATISFIED');
+    const runs=(await app.inject({method:'GET',url:`/api/runs?projectId=${projectId}`,headers})).json();
+    assert.ok(Array.isArray(runs) && runs.every(isApiRun));
     await new Promise<void>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(new Error('concurrent mock did not complete')),3000);
       const check=setInterval(()=>{if(store.run(concurrentId).state==='SATISFIED'){
@@ -249,6 +254,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       VALUES (?,?,?,?,?,?,?,?,?,?)`).run('fixture-handoff',store.run(runId).tasks[0].id,'worker',
       'old-session','new-session','{}','activated','input_threshold',new Date().toISOString(),new Date().toISOString());
     const inspection = await app.inject({ method: 'GET', url: `/api/runs/${runId}/inspection`, headers });
+    assert.ok(isApiInspection(inspection.json()));
     assert.equal(inspection.json().tasks.length, 1);
     assert.equal(inspection.json().invocations[0].status, 'completed');
     assert.equal(inspection.json().handoffs[0].toSessionId,'new-session');
