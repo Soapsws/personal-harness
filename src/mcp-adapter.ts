@@ -13,7 +13,7 @@ export function loopbackApi(urlText: string, token: string): ApiCall {
   const origin=url.origin;
   return async(method,path,body)=>{
     const response=await fetch(new URL(path,url),{
-      method,headers:{authorization:`Bearer ${token}`,...method==='POST'?{origin}: {},
+      method,redirect:'error',headers:{authorization:`Bearer ${token}`,...method==='POST'?{origin}: {},
         ...body?{'content-type':'application/json'}:{}},
       ...body?{body:JSON.stringify(body)}:{}
     });
