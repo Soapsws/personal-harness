@@ -436,6 +436,15 @@ export class Store {
       runId: row.run_id, taskId: row.task_id, type: row.type, source: row.source, payload: JSON.parse(row.payload_json) }));
   }
 
+  eventsBefore(projectId: string, before: number, limit = 500): ExecutionEvent[] {
+    if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 5000)
+      throw new Error('invalid event page');
+    const rows = this.db.prepare(`SELECT * FROM events WHERE project_id = ? AND sequence < ?
+      ORDER BY sequence DESC LIMIT ?`).all(projectId, before, limit) as any[];
+    return rows.reverse().map(row => ({ sequence: row.sequence, id: row.id, at: row.at, projectId: row.project_id,
+      runId: row.run_id, taskId: row.task_id, type: row.type, source: row.source, payload: JSON.parse(row.payload_json) }));
+  }
+
   recordInvocation(taskId: string, role: string, backend: string, status: string): string {
     const id = newId();
     this.db.prepare('INSERT INTO invocations (id, task_id, role, backend, status, started_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, taskId, role, backend, status, now());

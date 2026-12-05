@@ -187,6 +187,12 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     for (let i=0;i<2000;i++) store.appendEvent(projectId, runId, null, 'fixture.event', 'engine', { index:i });
     assert.equal(await delivered, 2000);
+    const recent=(await app.inject({method:'GET',url:`/api/events?projectId=${projectId}&before=${Number.MAX_SAFE_INTEGER}&limit=500`,headers})).json().events;
+    assert.equal(recent.length,500);
+    assert.equal(recent.at(-1).payload.index,1999);
+    const older=(await app.inject({method:'GET',url:`/api/events?projectId=${projectId}&before=${recent[0].sequence}&limit=500`,headers})).json().events;
+    assert.equal(older.length,500);
+    assert.equal(older.at(-1).sequence,recent[0].sequence-1);
     stream.terminate();
   } finally { await app.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });

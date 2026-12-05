@@ -345,8 +345,12 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     const q = request.query as any;
     try {
       store.projectPath(q.projectId);
-      return { events: store.eventsAfter(q.projectId, queryNumber(q.after, 0, Number.MAX_SAFE_INTEGER),
-        queryNumber(q.limit, 500, 5000) || 500) };
+      const limit = queryNumber(q.limit, 500, 5000) || 500;
+      if (q.before !== undefined) {
+        if (q.after !== undefined) throw new Error('choose before or after');
+        return { events: store.eventsBefore(q.projectId, queryNumber(q.before, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),limit) };
+      }
+      return { events: store.eventsAfter(q.projectId, queryNumber(q.after, 0, Number.MAX_SAFE_INTEGER),limit) };
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
   app.get('/api/human-requests', async (request, reply) => {

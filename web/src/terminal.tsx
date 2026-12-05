@@ -18,8 +18,8 @@ type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;st
   parentGraphNode:{parentRunId:string;nodeKey:string}|null;
   graph: Array<{nodeKey:string;request:string;scope:string;kind:string;state:string;required:number;
     dependenciesJson:string;selectedMode:number|null;childRunId:string|null;candidateCommit:string|null}>;
-  invocations: Array<{id:string;taskId:string;role:string;sessionId:string|null;status:string;startedAt:string;completedAt:string|null}>;
-  checkpoints: Array<{id:string;taskId:string;phase:string;createdAt:string}>;
+  invocations: Array<{id:string;taskId:string;role:string;backend:string;sessionId:string|null;status:string;startedAt:string;completedAt:string|null}>;
+  checkpoints: Array<{id:string;taskId:string;phase:string;candidateCommit:string|null;createdAt:string}>;
   findings: Array<{id:string;taskId:string;status:string;evidenceJson:string}>;
   tests: Array<{id:string;taskId:string;outcome:string;evidenceJson:string}>;
   energy: Array<{id:string;taskId:string;delta:number;policyVersion:string;evidenceJson:string}>;
@@ -29,12 +29,14 @@ type Artifact = {id:string;title:string;kind:string;version:number;status:string
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
+  selectedInvocationId:string|null;
   conversations:Conversation[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
   inspection: Inspection | null; artifacts: Artifact[]; diff: Diff | null; applyPreview: ApplyPreview | null;
   events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
   addEvents: (events: Event[]) => void };
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
+  selectedInvocationId:null,
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
   events: [], connected: false, error: null, set: patch => {
@@ -57,18 +59,26 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
 const time = (date: string) => new Date(date).toLocaleTimeString();
 const loadProjects = async () => useView.getState().set({ projects: await request<Project[]>('/api/projects') });
-const loadRuns = async (projectId: string) => useView.getState().set({ runs: await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`) });
-const loadConversations = async (projectId:string) => useView.getState().set({conversations:await request<Conversation[]>(
-  `/api/conversations?projectId=${encodeURIComponent(projectId)}`)});
-const loadConversation = async (id:string) => useView.getState().set({conversation:await request<Conversation>(
-  `/api/conversations/${encodeURIComponent(id)}`)});
-const loadRun = async (runId: string) => useView.getState().set({ run: await request<Run>(`/api/runs/${encodeURIComponent(runId)}`) });
-const loadInspection = async (runId: string) => useView.getState().set({ inspection: await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`) });
-const loadArtifacts = async (projectId: string) => useView.getState().set({ artifacts: await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`) });
+const loadRuns = async (projectId: string) => {const runs=await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
+  if(useView.getState().projectId===projectId)useView.getState().set({runs});};
+const loadConversations = async (projectId:string) => {const conversations=await request<Conversation[]>(
+  `/api/conversations?projectId=${encodeURIComponent(projectId)}`);
+  if(useView.getState().projectId===projectId)useView.getState().set({conversations});};
+const loadConversation = async (id:string) => {const conversation=await request<Conversation>(
+  `/api/conversations/${encodeURIComponent(id)}`);
+  if(useView.getState().conversationId===id)useView.getState().set({conversation});};
+const loadRun = async (runId: string) => {const run=await request<Run>(`/api/runs/${encodeURIComponent(runId)}`);
+  if(useView.getState().runId===runId)useView.getState().set({run});};
+const loadInspection = async (runId: string) => {const inspection=await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`);
+  if(useView.getState().runId===runId)useView.getState().set({inspection});};
+const loadArtifacts = async (projectId: string) => {const artifacts=await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`);
+  if(useView.getState().projectId===projectId)useView.getState().set({artifacts});};
 const loadDiff = async (runId: string) => { const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/diff`);
-  useView.getState().set({ diff: response.ok ? await response.json() as Diff : null }); };
-const loadApplyPreview = async (runId:string) => useView.getState().set({applyPreview:await request<ApplyPreview>(
-  `/api/runs/${encodeURIComponent(runId)}/apply-preview`)});
+  const diff=response.ok ? await response.json() as Diff : null;
+  if(useView.getState().runId===runId)useView.getState().set({diff}); };
+const loadApplyPreview = async (runId:string) => {const applyPreview=await request<ApplyPreview>(
+  `/api/runs/${encodeURIComponent(runId)}/apply-preview`);
+  if(useView.getState().runId===runId)useView.getState().set({applyPreview});};
 
 function useConnection() {
   const projectId = useView(v => v.projectId), runId = useView(v => v.runId), conversationId=useView(v=>v.conversationId);
@@ -76,18 +86,15 @@ function useConnection() {
   useEffect(() => {
     if (!projectId) return;
     let closed = false, socket: WebSocket | undefined, refresh: number | undefined;
-    useView.getState().set({ events: [], connected: false });
+    useView.getState().set({ events: [], runs:[], conversations:[], artifacts:[], connected: false });
     const start = async () => {
       await loadRuns(projectId);
       await loadConversations(projectId);
       await loadArtifacts(projectId);
-      let after = useView.getState().events.at(-1)?.sequence ?? 0;
-      while (!closed) {
-        const page = await request<{ events: Event[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&after=${after}&limit=500`);
-        useView.getState().addEvents(page.events);
-        if (page.events.length) after = page.events.at(-1)!.sequence;
-        if (page.events.length < 500) break;
-      }
+      const page = await request<{ events: Event[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${Number.MAX_SAFE_INTEGER}&limit=500`);
+      if (closed) return;
+      useView.getState().addEvents(page.events);
+      const after = page.events.at(-1)?.sequence ?? 0;
       if (closed) return;
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       socket = new WebSocket(`${scheme}//${location.host}/api/events/stream?projectId=${encodeURIComponent(projectId)}&after=${after}`);
@@ -112,7 +119,7 @@ function useConnection() {
     void start().catch(error => useView.getState().set({ error: String(error) }));
     return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
   }, [projectId]);
-  useEffect(() => { if (runId) {
+  useEffect(() => { useView.getState().set({selectedInvocationId:null}); if (runId) {
     void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
       .catch(error => useView.getState().set({ error: String(error) }));
   } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
@@ -221,17 +228,31 @@ function GraphPanel() {
 }
 
 function EventPanel() {
-  const events = useView(v => v.events), runId = useView(v => v.runId);
+  const events = useView(v => v.events), runId = useView(v => v.runId),projectId=useView(v=>v.projectId),set=useView(v=>v.set);
   const [filter, setFilter] = useState('');
   const [selectedId,setSelectedId]=useState<string|null>(null);
-  const rows = useMemo(() => events.filter(e => (!runId || e.runId===runId) &&
-    (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))), [events,runId,filter]);
+  const [older,setOlder]=useState<Event[]>([]),[loadingOlder,setLoadingOlder]=useState(false),[exhausted,setExhausted]=useState(false);
+  useEffect(()=>{setOlder([]);setExhausted(false);setSelectedId(null);},[projectId]);
+  const all=useMemo(()=>{const byId=new Map(older.concat(events).map(event=>[event.id,event]));
+    return [...byId.values()].sort((a,b)=>a.sequence-b.sequence);},[older,events]);
+  const rows = useMemo(() => all.filter(e => (!runId || e.runId===runId) &&
+    (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))), [all,runId,filter]);
   const selected=rows.find(event=>event.id===selectedId);
+  const loadOlder=async()=>{if(!projectId||loadingOlder||exhausted||older.length>=5000)return;
+    const before=all[0]?.sequence;if(!before)return;setLoadingOlder(true);
+    try{const page=await request<{events:Event[]}>(`/api/events?projectId=${encodeURIComponent(projectId)}&before=${before}&limit=500`);
+      if(useView.getState().projectId!==projectId)return;
+      setOlder(previous=>{const byId=new Map([...page.events,...previous,...events].map(event=>[event.id,event]));
+        return [...byId.values()].sort((a,b)=>a.sequence-b.sequence);});
+      if(page.events.length<500)setExhausted(true);
+    }catch(error){set({error:String(error)});}finally{setLoadingOlder(false);}};
   const parent = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 32,
     overscan: 10 });
   return <div className="panel events"><div className="filter"><input aria-label="Filter events" placeholder="Filter events" value={filter}
-    onChange={e=>setFilter(e.target.value)}/><span>{rows.length} recent</span></div><div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
+    onChange={e=>setFilter(e.target.value)}/><button disabled={!all.length||loadingOlder||exhausted||older.length>=5000}
+    onClick={()=>void loadOlder()}>{loadingOlder?'Loading…':'Older'}</button><span>{rows.length} shown</span></div>
+    <div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
       {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <button key={event.id}
         className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
         onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time><span>{event.type}</span><small>{event.source}</small></button>; })}
@@ -243,10 +264,26 @@ function EventPanel() {
 }
 
 function InspectorPanel() {
-  const run = useView(v=>v.run), events=useView(v=>v.events);
+  const run = useView(v=>v.run), events=useView(v=>v.events),inspection=useView(v=>v.inspection);
+  const selectedInvocationId=useView(v=>v.selectedInvocationId),set=useView(v=>v.set);
+  const invocation=inspection?.invocations.find(item=>item.id===selectedInvocationId);
+  const checkpoints=inspection?.checkpoints.filter(item=>item.taskId===invocation?.taskId)??[];
+  const taskEvents=events.filter(event=>event.taskId===invocation?.taskId).slice(-15);
   const selected = events.filter(e=>e.runId===run?.id);
   return <div className="panel pad"><h2>Inspector</h2>{run ? <><div className="metric"><span>RUN</span><code>{run.id}</code></div>
     <div className="metric"><span>STATE</span><b>{run.state}</b></div><div className="metric"><span>EVENTS IN CACHE</span><b>{selected.length}</b></div>
+    {invocation && <div className="inspector-focus"><button className="subtle close" aria-label="Clear agent selection"
+      onClick={()=>set({selectedInvocationId:null})}>×</button><h2>{invocation.role} · {invocation.status}</h2>
+      <small>Task {invocation.taskId}</small><small>Backend {invocation.backend} · Session {invocation.sessionId??'unavailable'}</small>
+      <small>Started {new Date(invocation.startedAt).toLocaleString()}{invocation.completedAt?
+        ` · Ended ${new Date(invocation.completedAt).toLocaleString()}`:' · still recorded as active'}</small>
+      <div className="section-label">TASK CHECKPOINTS</div>{checkpoints.length?checkpoints.map(item=><div className="detail" key={item.id}>
+        <span>{item.phase}</span><small>{time(item.createdAt)}{item.candidateCommit?` · ${short(item.candidateCommit)}`:''}</small></div>):
+        <small>No recorded checkpoints for this task.</small>}
+      <div className="section-label">RECENT TASK EVENTS</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
+        <code>#{event.sequence}</code><span>{event.type}</span><small>{time(event.at)}</small></div>):
+        <small>No task events in the recent cache.</small>}
+      <small>Public role transcript unavailable; showing recorded status and evidence.</small></div>}
     <div className="section-label">TASKS</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
       <span>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
       {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}</>:
@@ -254,10 +291,12 @@ function InspectorPanel() {
 }
 
 function AgentPanel() {
-  const inspection = useView(v=>v.inspection);
-  return <div className="panel pad"><h2>Agents</h2>{inspection?.invocations.length ? inspection.invocations.map(item=><div className="detail stack" key={item.id}>
+  const inspection = useView(v=>v.inspection),selectedInvocationId=useView(v=>v.selectedInvocationId),set=useView(v=>v.set);
+  return <div className="panel pad"><h2>Agents</h2>{inspection?.invocations.length ? inspection.invocations.map(item=><button
+    className={`detail stack agent-row ${selectedInvocationId===item.id?'active':''}`} key={item.id}
+    onClick={()=>set({selectedInvocationId:item.id})}>
     <div><strong>{item.role}</strong> <b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>
-    <small>Task {short(item.taskId)} · Session {short(item.sessionId)} · {time(item.startedAt)}</small></div>) :
+    <small>Task {short(item.taskId)} · Session {short(item.sessionId)} · {time(item.startedAt)}</small></button>) :
     <div className="empty">No recorded agent invocations for this run.</div>}</div>;
 }
 
