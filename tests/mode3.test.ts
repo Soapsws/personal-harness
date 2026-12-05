@@ -167,6 +167,45 @@ test('Mode 3 search resume requires the latest answer and passing isolation', as
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 3 recycles blind and reviewer roles with separated handoff snapshots', async () => {
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 },
+    threadRecycleInputTokens: 1000, threadRecycleMinCheckpoints: 1 });
+  const store = new Store(f.config);
+  try {
+    class RecyclingBackend extends MockBackend {
+      sessions = { adversary: 'old-blind', reviewer: 'old-reviewer' };
+      recycled: string[] = [];
+      sessionForRole(role: string) { return role === 'adversary' || role === 'reviewer' ? this.sessions[role] : null; }
+      drainTelemetry() { return { sessionId: null, events: [], tokenSamples:
+        Object.values(this.sessions).map(threadId => ({ threadId, turnId: 'turn',
+          total: { totalTokens: 2000 }, last: { inputTokens: 2000 } })) }; }
+      canRecycleMode3Role() { return true; }
+      async recycleMode3Role(role: 'adversary' | 'reviewer', path: string, handoff: string) {
+        if (role === 'adversary') {
+          assert.ok(path.endsWith('/baseline'));
+          assert.ok(!handoff.includes('candidateCommit'));
+          assert.ok(!handoff.includes('workspacePath'));
+        } else {
+          assert.ok(path.includes('mode3-review-snapshots'));
+          assert.ok(handoff.includes('candidateCommit'));
+        }
+        this.recycled.push(role);
+        this.sessions[role] = `new-${role}-${this.recycled.length}`;
+        return this.sessions[role];
+      }
+    }
+    const extra: AdversarialTest = { ...tests[0], id: 'fresh', objectiveId: 'fresh', source: 'test("fresh",()=>{})' };
+    const backend = new RecyclingBackend(false, [[extra]]);
+    const run = await new Mode3Controller(store, backend, runner, () => {})
+      .run(store.registerProject(f.repo), 'Set correct value', 'role-handoff');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.ok(backend.recycled.includes('adversary'));
+    assert.ok(backend.recycled.includes('reviewer'));
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM thread_handoffs WHERE status='active'").get() as any).n,
+      backend.recycled.length);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 3 round budget stops search even when review passed', async () => {
   const f = fixture({ mode3MaxRounds: 1, mode3Energy: { ...fixtureEnergy(), initial: 5 } }); const store = new Store(f.config);
   try {

@@ -24,6 +24,8 @@ export interface Mode3Context {
 }
 export interface Mode3Backend extends ModeAgentBackend {
   sessionForRole?(role: string, result: unknown): string | null;
+  canRecycleMode3Role?(role: 'adversary' | 'reviewer'): boolean;
+  recycleMode3Role?(role: 'adversary' | 'reviewer', path: string, handoff: string): Promise<string>;
   questions(input: Mode3Context & { workspacePath: string }): Promise<ExplorationQuestion[]>;
   explore(input: Mode3Context & { question: ExplorationQuestion; baselinePath: string }): Promise<ExplorationResult>;
   plan(input: Mode3Context & { workspacePath: string; exploration: ExplorationResult[] }): Promise<Mode3Plan>;

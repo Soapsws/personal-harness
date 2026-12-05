@@ -100,4 +100,19 @@ export class HandoffService {
       throw error;
     }
   }
+  async recycleMode3RoleIfNeeded(taskId: string, role: 'adversary' | 'reviewer', path: string,
+    backend: { canRecycleMode3Role?: (role: 'adversary' | 'reviewer') => boolean;
+      recycleMode3Role?: (role: 'adversary' | 'reviewer', path: string, handoff: string) => Promise<string> }) {
+    if (!backend.recycleMode3Role || !backend.canRecycleMode3Role?.(role) || !this.shouldRecycle(taskId, role))
+      return false;
+    const prepared = this.prepare(taskId, role, 'threshold');
+    try {
+      const sessionId = await backend.recycleMode3Role(role, path, JSON.stringify(prepared.snapshot));
+      this.activate(prepared.id, sessionId);
+      return true;
+    } catch (error) {
+      this.fail(prepared.id, String(error));
+      throw error;
+    }
+  }
 }

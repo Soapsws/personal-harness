@@ -114,6 +114,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   private mode3ContextThreadId: string | null = null;
   private blindServer: AppServer | null = null;
   private blindThreadId: string | null = null;
+  private pendingBlindHandoff: string | null = null;
+  private pendingReviewerHandoff: string | null = null;
   private blindEventCursor = 0;
   private blindTokenCursor = 0;
   private eventCursor = 0;
@@ -138,6 +140,22 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     if (this.mode2WorkerThreadId) this.mode2WorkerThreadId = thread.thread.id;
     else this.mode3WorkerThreadId = thread.thread.id;
     this.pendingWorkerHandoff = handoff;
+    return thread.thread.id;
+  }
+  canRecycleMode3Role(role: 'adversary' | 'reviewer') {
+    return role === 'adversary' ? !!this.blindServer && !!this.blindThreadId : !!this.mode3ReviewerThreadId;
+  }
+  async recycleMode3Role(role: 'adversary' | 'reviewer', path: string, handoff: string) {
+    if (!handoff.trim() || !this.canRecycleMode3Role(role)) throw new Error('Mode 3 role handoff needs an idle role thread');
+    const server = role === 'adversary' ? this.blindServer! : this.server;
+    const thread = await server.request('thread/start', { cwd: path, sandbox: 'read-only', approvalPolicy: 'never' });
+    if (role === 'adversary') {
+      this.blindThreadId = thread.thread.id;
+      this.pendingBlindHandoff = handoff;
+    } else {
+      this.mode3ReviewerThreadId = thread.thread.id;
+      this.pendingReviewerHandoff = handoff;
+    }
     return thread.thread.id;
   }
   drainTelemetry() {
@@ -365,7 +383,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     }
     this.lastThreadId = this.mode3ReviewerThreadId;
     const prompt = `You are the independent code-aware Mode 3 reviewer. Inspect the current candidate snapshot. ` +
-      `You are not the blind test author.\nOriginal request: ${input.request}\nCriteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `You are not the blind test author.\nValidated role handoff: ${this.pendingReviewerHandoff ?? 'none'}\n` +
+      `Original request: ${input.request}\nCriteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Checkpoint: ${JSON.stringify(input.checkpoint)}\nCandidate commit: ${input.candidateCommit}\n` +
       `Independent test definitions and source: ${JSON.stringify(input.tests)}\n` +
       `Sanitized test outcomes: ${JSON.stringify(input.outcomes)}\nPreviously open findings: ${JSON.stringify(input.previousFindings)}\n` +
@@ -376,6 +395,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Approve only if this checkpoint and applicable checks pass. Echo the exact commit.`;
     const turn = await this.server.turn(this.mode3ReviewerThreadId!, prompt, input.snapshotPath, 120000, 'never', {
       sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: mode3ReviewSchema });
+    this.pendingReviewerHandoff = null;
     if (turn.status !== 'completed') return { turnStatus: turn.status as CheckpointReview['turnStatus'], candidateCommit: input.candidateCommit,
       approved: false, findings: [], resolvedFindingIds: [], invalidTests: [], checks: [{ id: 'review', outcome: 'fail' }], summary: `review turn ${turn.status}` };
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
@@ -392,6 +412,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     this.lastThreadId = this.blindThreadId;
     const prompt = `You are the implementation-blind adversarial test author. Your filesystem view contains only the sealed ` +
       `pre-change baseline and your own test artifact directory. Do not inspect new implementation code, diffs, logs or worker state.\n` +
+      `Validated baseline-only handoff: ${this.pendingBlindHandoff ?? 'none'}\n` +
       `Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Round: ${input.round}; current concern energy: ${input.energy}. Sanitized prior black-box outcomes: ${JSON.stringify(input.priorOutcomes)}\n` +
       `Generalized prior testing strategies (advisory only; do not assume they fit this task): ${JSON.stringify(input.playbook)}\n` +
@@ -402,6 +423,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `for new tests. Do not propose redundant tests merely to lower energy. Return [] if no useful new test can be authored.`;
     const turn = await this.blindServer.turn(this.blindThreadId!, prompt, input.baselinePath, 120000, 'never', {
       sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: mode3TestsSchema });
+    this.pendingBlindHandoff = null;
     if (turn.status !== 'completed') throw new Error(`blind adversary turn ${turn.status}`);
     return finalJson(turn.messages).tests;
   }

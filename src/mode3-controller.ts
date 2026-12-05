@@ -217,6 +217,8 @@ export class Mode3Controller {
       if (already) continue;
       const outcomes = await this.runTests(input.taskId, input.workspacePath, input.candidateCommit,
         this.allTests(input.taskId), checkpoint, false, input.runId, `${input.round}-recheck-${checkpoint.ordinal}`);
+      await new HandoffService(this.store).recycleMode3RoleIfNeeded(input.taskId, 'reviewer',
+        input.snapshotPath, this.backend);
       const result = await this.invoke(input.taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...input.context,
         snapshotPath: input.snapshotPath, candidateCommit: input.candidateCommit, checkpoint,
         tests: this.allTests(input.taskId), outcomes, previousFindings: findings, round: input.round }),
@@ -333,6 +335,7 @@ export class Mode3Controller {
           const snapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
           mkdirSync(join(this.store.config.dataDir, 'mode3-review-snapshots', runId), { recursive: true });
           git(workspace.path, 'worktree', 'add', '--detach', snapshot, commit);
+          await new HandoffService(this.store).recycleMode3RoleIfNeeded(taskId, 'reviewer', snapshot, this.backend);
           const reviewerResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
             snapshotPath: snapshot, candidateCommit: commit, checkpoint, tests: this.allTests(taskId), outcomes,
             previousFindings: lastReviewFindings, round }), projectId, runId);
@@ -482,6 +485,7 @@ export class Mode3Controller {
       round++;
       this.store.checkpoint(taskId, 'mode3_search_round', { round });
       if (round > this.store.config.mode3MaxRounds) return this.pause(taskId, runId, 'budget_exhausted', 'Mode 3 search budget exhausted');
+      await new HandoffService(this.store).recycleMode3RoleIfNeeded(taskId, 'adversary', this.baselinePath!, this.backend);
       const nextTests = validateTests((await author(round, priorOutcomes, adversaryGuidance)).result);
       adversaryGuidance = null;
       const priorCount = this.allTests(taskId).length;
@@ -498,6 +502,7 @@ export class Mode3Controller {
       priorOutcomes = outcomes;
       const snapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
       git(workspace.path, 'worktree', 'add', '--detach', snapshot, commit);
+      await new HandoffService(this.store).recycleMode3RoleIfNeeded(taskId, 'reviewer', snapshot, this.backend);
       const reviewerResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
         snapshotPath: snapshot, candidateCommit: commit, checkpoint: finalCheckpoint, tests: nextTests, outcomes,
         previousFindings: lastReviewFindings, round }), projectId, runId);
@@ -529,6 +534,7 @@ export class Mode3Controller {
           priorOutcomes = repairedOutcomes;
           const repairedSnapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
           git(workspace.path, 'worktree', 'add', '--detach', repairedSnapshot, repairedCommit);
+          await new HandoffService(this.store).recycleMode3RoleIfNeeded(taskId, 'reviewer', repairedSnapshot, this.backend);
           const repairedReviewResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
             snapshotPath: repairedSnapshot, candidateCommit: repairedCommit, checkpoint: finalCheckpoint,
             tests: this.allTests(taskId), outcomes: repairedOutcomes, previousFindings: lastReviewFindings, round }), projectId, runId);
