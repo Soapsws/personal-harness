@@ -7,6 +7,7 @@ import { assertTransition, newId, type ExecutionEvent, type ReasonCode, type Tas
 import type { HarnessConfig } from './config.ts';
 import type { ArtifactRef, Mode, RouteSelection, RoutingDecision } from './router.ts';
 import type { ReviewReport } from './mode2.ts';
+import type { ApiRun } from './shared-api.ts';
 
 const now = () => new Date().toISOString();
 const json = (value: unknown) => JSON.stringify(value);
@@ -361,7 +362,7 @@ export class Store {
     if (!row) throw new Error(`unknown run ${runId}`);
     const tasks = this.db.prepare('SELECT id FROM tasks WHERE run_id = ? ORDER BY rowid').all(runId) as any[];
     return { id: row.id as string, projectId: row.project_id as string, originalRequest: row.original_request as string,
-      state: row.state as string, createdAt: row.created_at as string, tasks: tasks.map(t => this.task(t.id)) };
+      state: row.state as string, createdAt: row.created_at as string, tasks: tasks.map(t => this.task(t.id)) } satisfies ApiRun;
   }
 
   transition(taskId: string, expected: TaskState, next: TaskState, reasonCode: ReasonCode | null = null) {
