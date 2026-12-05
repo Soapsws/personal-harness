@@ -1,6 +1,6 @@
-# Milestone 8 working checkpoint: local API and terminal
+# Milestone 8: local API and terminal
 
-Date: 2026-12-05. **Milestone 8 is not complete.** This is the first tested vertical slice.
+Date: 2026-12-05. **Milestone 8 core acceptance is complete.** The service and terminal support the standalone chat-to-run-to-evidence workflow, live events, inspection and controls. The validation scope and remaining product limitations are recorded below.
 
 ## Implemented
 
@@ -50,7 +50,11 @@ Date: 2026-12-05. **Milestone 8 is not complete.** This is the first tested vert
 
 `pnpm test`: 88/88 after schema 17 and read-model validation; `pnpm typecheck`, `pnpm web:build`, `git diff --check`: passed. The API test covers unauthorized and hostile origins, project registration, command validation, memory search and artifact versions, idempotent discussion, discussion and Mode 1/4 interruption, two concurrent mock runs, nonblocking mock launch, WebSocket delivery, forward/backward event pages, 2,000 synthetic streamed events, inspection, bounded workspace diff and confirmed apply. Browser checks covered graph detail, older event pages and payloads, selected-agent evidence, literal artifact content, compact reflow, Dockview controls and a source-linked mock follow-up. The terminal janitor lock integration has a separate test.
 
-## Remaining for Milestone 8
+## Acceptance evidence and limitations
+
+The standalone loopback service and terminal were exercised without Desktop. Mock browser runs covered conversation attachment, run completion, evidence inspection, refresh, event paging, concurrent active runs with a panel closed, persisted layout, docking, maximize/restore, compact reflow and graph navigation. Service and controller tests covered interruption, safe resume, retry, authentication and command validation. Milestone 7 tests covered context-thread handoffs; Milestone 8 exposes their recorded lineage in the inspector. A live App Server discussion ran through the terminal service, and earlier live Mode 1–4 controller runs established the implementation backend path. The combined terminal-to-live-implementation path remains an opt-in smoke check; one small live discussion reported substantial token overhead. Synthetic service and browser event profiles are documented above. Browser process CPU and total memory were unavailable from the connected browser; JS heap and frame-gap diagnostics were measured instead.
+
+The following are follow-on enhancements or release checks, not claims of implemented behavior:
 
 - The browser composer distinguishes read-only discussion from implementation, but task execution still requires explicit mode choice and has no automatic intent/mode dispatch. Proposed amendments require a separately launched follow-up task; active pause/replan and richer approval controls remain. Discussion and Mode 1–4 interruption, idle/paused cancellation, safe Mode 1–3 resume and Mode 4 retry are available. Interruption is mock-validated and native App Server interrupt was proved separately in the integration spike; no combined live implementation interruption was run. An HTTP 202 response can return before an individual run has finished; active work remains in process memory while durable state is in SQLite.
 - Add automatic summary for very large Mode 4 graphs, task/agent transcript detail where available, dependency drill-down, richer quota/energy timelines, and pagination for non-event read models. The selected-role inspector includes recorded handoffs. The graph has dependency layers, separate hierarchy styling and manual descendant collapse; the live event cache is deliberately bounded. Event filters apply to loaded records. The UI does not invent missing telemetry.
