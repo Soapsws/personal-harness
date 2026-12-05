@@ -15,6 +15,7 @@ import { contextPackage } from './context-broker.ts';
 import { PlaybookService } from './learning.ts';
 import { HandoffService } from './handoff.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import { ContextRequests } from './context-requests.ts';
 
 const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
 const now = () => new Date().toISOString();
@@ -299,9 +300,18 @@ export class Mode3Controller {
       const questionsResult = await this.invoke(taskId, 'worker', () => this.backend.questions({ ...context, workspacePath: workspace.path }), projectId, runId);
       const questions = validateQuestions(questionsResult.result);
       const exploration = await Promise.all(questions.map(async question => {
+        const contexts = new ContextRequests(this.store);
+        const request = contexts.request(taskId, `${question.id}: ${question.question}`, { artifactRefs: decision.artifactRefs,
+          baselineCommit: workspace.baseCommit, sourceAvailability: ['sealed-baseline'] });
+        if (request.status === 'available' && request.result) {
+          const saved = JSON.parse(request.result) as ExplorationResult;
+          if (saved.id === question.id && saved.answer.trim() && saved.provenance.length) return saved;
+        }
+        if (request.status !== 'pending') throw new Error('Mode 3 context question is unavailable or mismatched');
         const result = await this.invoke(taskId, 'explorer', () => this.backend.explore({ ...context, question, baselinePath }), projectId, runId);
         if (result.result.id !== question.id || !result.result.answer.trim() || !result.result.provenance.length)
           throw new Error('explorer result lacks matching ID, answer or provenance');
+        contexts.complete(request.id, 'available', JSON.stringify(result.result));
         return result.result;
       }));
       this.store.checkpoint(taskId, 'mode3_exploration', { questions, exploration });

@@ -81,6 +81,8 @@ test('Mode 3 explores, plans, repairs a confirmed defect and accepts only final 
     assert.equal((store.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events').get() as any).n, 0);
     const events = store.eventsAfter(project);
     assert.ok(events.some(e => e.type === 'energy.high_warning'));
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM context_results WHERE task_id=? AND status='available'")
+      .get(run.tasks[0].id) as any).n, 1);
     assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM mode3_checkpoints WHERE approved=1').get() as any).n, 1);
   } finally { store.close(); f.cleanup(); }
 });
