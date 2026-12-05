@@ -146,7 +146,23 @@ test('schema version 1 state upgrades without losing runs', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 2);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 3);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='routing_decisions'").get());
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('schema version 2 adds review rounds and continuation counter', () => {
+  const f = fixture();
+  let store = new Store(loadConfig({ dataDir: f.dataDir }));
+  const projectId = store.registerProject(f.repo);
+  const runId = store.createRun(projectId, 'probe', 'v2-upgrade').runId;
+  store.db.exec('DROP TABLE review_rounds; ALTER TABLE loop_counters DROP COLUMN continuation_count; PRAGMA user_version = 2;');
+  store.close();
+  store = new Store(loadConfig({ dataDir: f.dataDir }));
+  try {
+    assert.equal(store.run(runId).originalRequest, 'probe');
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 3);
+    assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='review_rounds'").get());
+    assert.equal((store.db.prepare('PRAGMA table_info(loop_counters)').all() as any[]).some(c => c.name === 'continuation_count'), true);
   } finally { store.close(); f.cleanup(); }
 });

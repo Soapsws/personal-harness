@@ -1,0 +1,160 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { candidateFingerprint } from './mode1.ts';
+import { validateMode2WorkerReport, validateReviewReport, type Finding, type Mode2Backend } from './mode2.ts';
+import { chooseMode, validateDecision, type Mode, type RoutingPolicy } from './router.ts';
+import { Store } from './store.ts';
+import { WorkspaceManager } from './workspace.ts';
+
+function git(path: string, ...args: string[]) {
+  return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+export type StagnationAdvice = (evidence: {
+  taskId: string; openFindings: Finding[]; retryCount: number; noProgressCount: number;
+  remainingContinuations: number;
+}) => Promise<{ action: 'continue'; guidance: string } | { action: 'pause' }>;
+
+export class Mode2Controller {
+  readonly store: Store;
+  readonly backend: Mode2Backend;
+  private readonly workspaces: WorkspaceManager;
+  constructor(store: Store, backend: Mode2Backend) {
+    this.store = store; this.backend = backend;
+    this.workspaces = new WorkspaceManager(store.config.dataDir);
+  }
+  private captureTelemetry(projectId: string, runId: string, taskId: string, invocationId: string) {
+    const sample = this.backend.drainTelemetry?.();
+    if (!sample) return;
+    if (sample.sessionId) this.store.setInvocationSession(invocationId, sample.sessionId);
+    const coalesced: Record<string, number> = {};
+    for (const event of sample.events) {
+      if (event.method === 'item/agentMessage/delta' || event.method === 'mcpServer/startupStatus/updated')
+        coalesced[event.method] = (coalesced[event.method] ?? 0) + 1;
+      else this.store.appendEvent(projectId, runId, taskId, 'backend.event', 'codex', event);
+    }
+    if (Object.keys(coalesced).length) this.store.appendEvent(projectId, runId, taskId, 'backend.event_counts', 'codex', coalesced);
+    for (const tokens of sample.tokenSamples) this.store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
+  }
+  private snapshot(workspace: string, runId: string, round: number, commit: string) {
+    const root = join(this.store.config.dataDir, 'review-snapshots', runId);
+    mkdirSync(root, { recursive: true });
+    const path = join(root, String(round));
+    git(workspace, 'worktree', 'add', '--detach', path, commit);
+    if (git(path, 'rev-parse', 'HEAD') !== commit) throw new Error('review snapshot commit mismatch');
+    return path;
+  }
+  private commitCandidate(workspace: string, runId: string, round: number, report: Record<string, unknown>) {
+    const fingerprint = candidateFingerprint(workspace);
+    if (!fingerprint.hasChanges) throw new Error('worker produced no candidate changes');
+    this.store.checkpoint(report.taskId as string, 'candidate_pending', { round, fingerprint, report });
+    git(workspace, 'add', '-A');
+    git(workspace, '-c', 'user.name=Personal Harness', '-c', 'user.email=personal-harness@local.invalid',
+      'commit', '-qm', `Mode 2 candidate ${runId} round ${round}`);
+    const commit = git(workspace, 'rev-parse', 'HEAD');
+    if (git(workspace, 'status', '--porcelain')) throw new Error('candidate worktree is not clean');
+    return { commit, fingerprint };
+  }
+
+  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, onStagnation?: StagnationAdvice) {
+    const created = this.store.createRun(projectId, request, key, 'mode2');
+    if (created.reused) return this.store.run(created.runId);
+    const { runId, taskId } = created;
+    let invocationId: string | null = null;
+    try {
+      this.store.transition(taskId, 'CREATED', 'ROUTING');
+      invocationId = this.store.recordInvocation(taskId, 'context', 'mode2', 'running');
+      const rawDecision = await this.backend.classify({ taskId, request, projectPath: this.store.projectPath(projectId),
+        artifactCatalog: this.store.artifactCatalog(projectId) });
+      this.captureTelemetry(projectId, runId, taskId, invocationId);
+      this.store.finishInvocation(invocationId, 'completed'); invocationId = null;
+      const decision = validateDecision(rawDecision, taskId, ref => this.store.validArtifact(projectId, ref));
+      this.store.appendEvent(projectId, runId, taskId, 'routing.proposed', 'engine', { decision });
+      if (decision.dependencies.length) throw new Error('root Mode 2 routing cannot declare dependencies');
+      const policy: RoutingPolicy = { version: 'pilot-v1', margin: this.store.config.routingMargin };
+      const selection = chooseMode(decision, policy, ownerOverride);
+      this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
+      this.store.transition(taskId, 'ROUTING', 'READY');
+      if (selection.selectedMode !== 2) {
+        this.store.requestUser(taskId, `Selected Mode ${selection.selectedMode}; this Mode 2 entry point will not transfer an active task.`);
+        this.store.transition(taskId, 'READY', 'AWAITING_USER', 'mode_not_implemented');
+        return this.store.run(runId);
+      }
+      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId);
+      this.store.setWorkspace(taskId, workspace.path);
+      this.store.checkpoint(taskId, 'workspace_ready', { baseCommit: workspace.baseCommit, branch: workspace.branch });
+      this.store.transition(taskId, 'READY', 'RUNNING', 'started');
+      let round = 1, previousSignature: string | null = null, guidance: string | null = null;
+      while (true) {
+        const openBefore = this.store.openFindings(taskId);
+        invocationId = this.store.recordInvocation(taskId, 'worker', 'mode2', 'running');
+        const rawWorker = await this.backend.implementMode2({ taskId, request, workspacePath: workspace.path,
+          acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs,
+          round, openFindings: openBefore, continuationGuidance: guidance });
+        this.captureTelemetry(projectId, runId, taskId, invocationId);
+        const worker = validateMode2WorkerReport(rawWorker);
+        this.store.finishInvocation(invocationId, worker.turnStatus); invocationId = null;
+        if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length) {
+          this.store.checkpoint(taskId, 'worker_blocked', { round, worker });
+          this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
+          return this.store.run(runId);
+        }
+        const { commit, fingerprint } = this.commitCandidate(workspace.path, runId, round, { ...worker, taskId });
+        this.store.setCandidateCommit(taskId, commit);
+        this.store.recordMode2WorkerEvidence(taskId, commit, { worker, fingerprint });
+        this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+        const snapshot = this.snapshot(workspace.path, runId, round, commit);
+        invocationId = this.store.recordInvocation(taskId, 'reviewer', 'mode2', 'running');
+        const rawReview = await this.backend.reviewMode2({ taskId, request, candidateCommit: commit,
+          snapshotPath: snapshot, acceptanceCriteria: decision.acceptanceCriteria,
+          artifactRefs: decision.artifactRefs, openFindings: openBefore, round });
+        this.captureTelemetry(projectId, runId, taskId, invocationId);
+        const review = validateReviewReport(rawReview, commit);
+        const reviewerInvocationId = invocationId;
+        this.store.finishInvocation(invocationId, review.turnStatus); invocationId = null;
+        if (review.turnStatus !== 'completed') {
+          this.store.transition(taskId, 'VERIFYING', 'FAILED', 'invalid_result');
+          return this.store.run(runId);
+        }
+        const verdict = this.store.recordReview(taskId, commit, reviewerInvocationId, review);
+        this.store.checkpoint(taskId, 'review_round', { round, candidateCommit: commit, effectiveApproved: verdict.effectiveApproved,
+          openFindingIds: verdict.open.map(f => f.id), signature: verdict.signature });
+        if (verdict.effectiveApproved) {
+          this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode2_completed');
+          return this.store.run(runId);
+        }
+        if (previousSignature !== null) {
+          const counter = this.store.incrementCounter(taskId, 'repair', previousSignature !== verdict.signature,
+            previousSignature === verdict.signature ? 'no_progress' : null);
+          if (counter.retryCount >= this.store.config.maxRetries) {
+            this.store.requestUser(taskId, `Mode 2 repair limit reached with ${verdict.open.length} open findings.`);
+            this.store.transition(taskId, 'VERIFYING', 'AWAITING_USER', 'retry_limit');
+            return this.store.run(runId);
+          }
+          if (counter.noProgressCount >= this.store.config.noProgressThreshold) {
+            const remaining = this.store.config.maxStagnationContinuations - counter.continuationCount;
+            const advice = remaining > 0 ? await onStagnation?.({ taskId, openFindings: verdict.open,
+              retryCount: counter.retryCount, noProgressCount: counter.noProgressCount, remainingContinuations: remaining }) : undefined;
+            if (advice?.action !== 'continue' || !advice.guidance.trim()) {
+              this.store.requestUser(taskId, 'Mode 2 repair rounds repeated the same unresolved findings and check outcomes; a different approach or owner decision is needed.');
+              this.store.transition(taskId, 'VERIFYING', 'AWAITING_USER', 'no_progress');
+              return this.store.run(runId);
+            }
+            this.store.grantContinuation(taskId, 'repair');
+            guidance = advice.guidance;
+          } else guidance = null;
+        }
+        previousSignature = verdict.signature;
+        this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
+        round++;
+      }
+    } catch (error) {
+      if (invocationId) this.store.finishInvocation(invocationId, 'failed');
+      const state = this.store.task(taskId).state;
+      if (state === 'CREATED' || state === 'ROUTING' || state === 'READY' || state === 'RUNNING' || state === 'VERIFYING')
+        this.store.transition(taskId, state, 'FAILED', 'invalid_result');
+      this.store.appendEvent(projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });
+      throw error;
+    }
+  }
+}

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { assertTransition, newId, type ExecutionEvent, type ReasonCode, type TaskRecord, type TaskState } from './core.ts';
 import type { HarnessConfig } from './config.ts';
 import type { ArtifactRef, Mode, RouteSelection, RoutingDecision } from './router.ts';
+import type { ReviewReport } from './mode2.ts';
 
 const now = () => new Date().toISOString();
 const json = (value: unknown) => JSON.stringify(value);
@@ -49,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 2) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 3) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -79,6 +80,21 @@ export class Store {
       );
       PRAGMA user_version = 2;
     `);
+    if (version < 3) {
+      const columns = this.db.prepare('PRAGMA table_info(loop_counters)').all() as Array<{ name: string }>;
+      if (!columns.some(column => column.name === 'continuation_count'))
+        this.db.exec('ALTER TABLE loop_counters ADD COLUMN continuation_count INTEGER NOT NULL DEFAULT 0');
+      this.db.exec(`
+      CREATE TABLE IF NOT EXISTS review_rounds (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), round INTEGER NOT NULL,
+        candidate_commit TEXT NOT NULL, reviewer_invocation_id TEXT NOT NULL REFERENCES invocations(id),
+        reported_approved INTEGER NOT NULL, effective_approved INTEGER NOT NULL,
+        signature TEXT NOT NULL, report_json TEXT NOT NULL, created_at TEXT NOT NULL,
+        UNIQUE(task_id, round)
+      );
+      PRAGMA user_version = 3;
+    `);
+    }
   }
 
   transaction<T>(fn: () => T): T {
@@ -146,9 +162,19 @@ export class Store {
     return this.transaction(() => {
       const task = this.task(taskId);
       if (task.state !== expected) throw new Error(`state conflict: expected ${expected}, found ${task.state}`);
-      if (next === 'RUNNING' && task.phase === 'mode1') {
-        if (task.selectedMode !== 1) throw new Error('Mode 1 execution requires a selected Mode 1 route');
+      if (next === 'RUNNING' && (task.phase === 'mode1' || task.phase === 'mode2')) {
+        const expectedMode = task.phase === 'mode1' ? 1 : 2;
+        if (task.selectedMode !== expectedMode) throw new Error(`${task.phase} execution requires its selected route`);
         this.db.prepare('UPDATE routing_decisions SET frozen = 1, updated_at = ? WHERE task_id = ?').run(now(), taskId);
+      }
+      if (next === 'SATISFIED' && task.phase === 'mode2') {
+        if (!task.candidateCommit) throw new Error('Mode 2 candidate commit missing');
+        const approved = this.db.prepare(`SELECT 1 FROM review_rounds WHERE task_id=? AND candidate_commit=?
+          AND effective_approved=1 ORDER BY round DESC LIMIT 1`).get(taskId, task.candidateCommit);
+        const worker = this.db.prepare(`SELECT 1 FROM test_evidence WHERE task_id=? AND candidate_commit=?
+          AND outcome='worker_checked' LIMIT 1`).get(taskId, task.candidateCommit);
+        const open = this.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
+        if (!approved || !worker || open.n !== 0) throw new Error('Mode 2 acceptance requires current worker checks, independent approval and no open findings');
       }
       this.db.prepare('UPDATE tasks SET state = ?, reason_code = ?, updated_at = ? WHERE id = ?').run(next, reasonCode, now(), taskId);
       const run = this.db.prepare('SELECT project_id FROM runs WHERE id = ?').get(task.runId) as any;
@@ -253,6 +279,9 @@ export class Store {
       this.db.prepare("UPDATE acceptance_criteria SET status = 'worker_satisfied' WHERE task_id = ?").run(taskId);
     });
   }
+  recordMode2WorkerEvidence(taskId: string, candidateCommit: string, report: Record<string, unknown>) {
+    this.db.prepare('INSERT INTO test_evidence VALUES (?, ?, ?, ?, ?)').run(newId(), taskId, candidateCommit, 'worker_checked', json(report));
+  }
 
   checkpoint(taskId: string, phase: string, metadata: Record<string, unknown> = {}): string {
     const id = newId();
@@ -262,8 +291,9 @@ export class Store {
 
   counter(taskId: string, loopKind: string) {
     const row = this.db.prepare('SELECT * FROM loop_counters WHERE task_id = ? AND loop_kind = ?').get(taskId, loopKind) as any;
-    return row ? { retryCount: row.retry_count as number, noProgressCount: row.no_progress_count as number, reasonCode: row.reason_code as string | null }
-      : { retryCount: 0, noProgressCount: 0, reasonCode: null };
+    return row ? { retryCount: row.retry_count as number, noProgressCount: row.no_progress_count as number,
+      continuationCount: row.continuation_count as number, reasonCode: row.reason_code as string | null }
+      : { retryCount: 0, noProgressCount: 0, continuationCount: 0, reasonCode: null };
   }
   incrementCounter(taskId: string, loopKind: string, progress: boolean, reasonCode: ReasonCode | null = null) {
     const old = this.counter(taskId, loopKind);
@@ -272,6 +302,59 @@ export class Store {
       no_progress_count=excluded.no_progress_count, reason_code=excluded.reason_code, updated_at=excluded.updated_at`)
       .run(taskId, loopKind, old.retryCount + 1, progress ? 0 : old.noProgressCount + 1, reasonCode, now());
     return this.counter(taskId, loopKind);
+  }
+
+  grantContinuation(taskId: string, loopKind: string) {
+    return this.transaction(() => {
+      const old = this.counter(taskId, loopKind);
+      if (old.continuationCount >= this.config.maxStagnationContinuations) throw new Error('stagnation continuation limit reached');
+      this.db.prepare(`UPDATE loop_counters SET continuation_count=?, no_progress_count=0,
+        reason_code=NULL, updated_at=? WHERE task_id=? AND loop_kind=?`)
+        .run(old.continuationCount + 1, now(), taskId, loopKind);
+      const task = this.task(taskId), run = this.run(task.runId);
+      this.appendEvent(run.projectId, task.runId, taskId, 'loop.continuation_granted', 'human', { loopKind, count: old.continuationCount + 1 });
+      return this.counter(taskId, loopKind);
+    });
+  }
+
+  openFindings(taskId: string): Array<{ id: string; description: string; evidence: string }> {
+    return (this.db.prepare("SELECT evidence_json FROM review_findings WHERE task_id=? AND status='open' ORDER BY id").all(taskId) as any[])
+      .map(row => JSON.parse(row.evidence_json));
+  }
+
+  recordReview(taskId: string, candidateCommit: string, invocationId: string, report: ReviewReport) {
+    return this.transaction(() => {
+      const task = this.task(taskId);
+      if (task.phase !== 'mode2' || task.candidateCommit !== candidateCommit || task.state !== 'VERIFYING')
+        throw new Error('review does not match current Mode 2 candidate');
+      const invocation = this.db.prepare('SELECT role, status FROM invocations WHERE id=? AND task_id=?').get(invocationId, taskId) as any;
+      if (!invocation || invocation.role !== 'reviewer' || invocation.status !== 'completed')
+        throw new Error('review requires a completed independent reviewer invocation');
+      for (const rawId of report.resolvedFindingIds) {
+        const result = this.db.prepare("UPDATE review_findings SET status='resolved' WHERE id=? AND task_id=? AND status='open'")
+          .run(`${taskId}:${rawId}`, taskId);
+        if (result.changes !== 1) throw new Error(`cannot resolve unknown or closed finding ${rawId}`);
+      }
+      for (const finding of report.findings) {
+        this.db.prepare(`INSERT INTO review_findings (id, task_id, status, evidence_json) VALUES (?, ?, 'open', ?)
+          ON CONFLICT(id) DO UPDATE SET status='open', evidence_json=excluded.evidence_json`)
+          .run(`${taskId}:${finding.id}`, taskId, json(finding));
+      }
+      const open = this.openFindings(taskId);
+      if (!report.approved && open.length === 0) throw new Error('rejected review needs an open finding');
+      const effectiveApproved = report.approved && report.findings.length === 0 && open.length === 0 &&
+        report.checks.length > 0 && report.checks.every(check => check.outcome === 'pass');
+      const signature = json({ findingIds: open.map(f => f.id).sort(), checks: [...report.checks].sort((a, b) => a.id.localeCompare(b.id)) });
+      const round = ((this.db.prepare('SELECT MAX(round) AS n FROM review_rounds WHERE task_id=?').get(taskId) as any).n ?? 0) + 1;
+      this.db.prepare('INSERT INTO review_rounds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(newId(), taskId, round, candidateCommit, invocationId, report.approved ? 1 : 0, effectiveApproved ? 1 : 0,
+          signature, json(report), now());
+      if (effectiveApproved) this.db.prepare("UPDATE acceptance_criteria SET status='independent_approved' WHERE task_id=?").run(taskId);
+      const run = this.run(task.runId);
+      this.appendEvent(run.projectId, task.runId, taskId, 'review.completed', 'engine',
+        { round, candidateCommit, reportedApproved: report.approved, effectiveApproved, openFindingIds: open.map(f => f.id) });
+      return { round, effectiveApproved, open, signature };
+    });
   }
 
   publishArtifact(projectId: string, title: string, kind: string, content: string) {

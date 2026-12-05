@@ -1,0 +1,122 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.ts';
+import { Store } from '../src/store.ts';
+import { Mode2Controller } from '../src/mode2-controller.ts';
+import { MockMode2Backend, validateReviewReport, type ReviewInput, type ReviewReport } from '../src/mode2.ts';
+
+function fixture(options: Record<string, unknown> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'harness-m4-'));
+  const repo = join(root, 'repo'), dataDir = join(root, 'data');
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'user.name', 'Fixture');
+  writeFileSync(join(repo, 'value.txt'), 'old\n'); git('add', 'value.txt'); git('commit', '-qm', 'initial');
+  return { repo, dataDir, config: loadConfig({ dataDir, ...options }), git,
+    cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+const finding = { id: 'value', description: 'value is incorrect', evidence: 'value.txt contains wrong value' };
+function review(input: ReviewInput, approved: boolean, findings = approved ? [] : [finding], resolvedFindingIds: string[] = []): ReviewReport {
+  return { turnStatus: 'completed', candidateCommit: input.candidateCommit, approved, findings, resolvedFindingIds,
+    checks: [{ id: 'value', outcome: approved ? 'pass' : 'fail' }], summary: approved ? 'correct' : 'incorrect' };
+}
+
+test('independent reviewer rejects first candidate and approves a repaired snapshot', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend([{ content: 'wrong\n' }, { content: 'correct\n' }],
+      [input => { assert.equal(readFileSync(join(input.snapshotPath, 'value.txt'), 'utf8'), 'wrong\n'); return review(input, false); },
+        input => { assert.equal(readFileSync(join(input.snapshotPath, 'value.txt'), 'utf8'), 'correct\n'); return review(input, true, [], ['value']); }]);
+    const run = await new Mode2Controller(store, backend).run(project, 'Set the value to correct', 'repair');
+    assert.equal(run.state, 'SATISFIED');
+    assert.deepEqual(backend.roles, ['context', 'worker', 'reviewer', 'worker', 'reviewer']);
+    assert.equal(backend.reviewInputs.length, 2);
+    assert.notEqual(backend.reviewInputs[0].candidateCommit, backend.reviewInputs[1].candidateCommit);
+    assert.equal(readFileSync(join(f.repo, 'value.txt'), 'utf8'), 'old\n');
+    assert.equal(readFileSync(join(run.tasks[0].workspacePath!, 'value.txt'), 'utf8'), 'correct\n');
+    assert.equal(run.tasks[0].candidateCommit, backend.reviewInputs[1].candidateCommit);
+    assert.equal(store.openFindings(run.tasks[0].id).length, 0);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM review_rounds WHERE effective_approved=1').get() as any).n, 1);
+    assert.equal((store.db.prepare("SELECT status FROM acceptance_criteria WHERE task_id=?").get(run.tasks[0].id) as any).status, 'independent_approved');
+    assert.equal((await new Mode2Controller(store, backend).run(project, 'Set the value to correct', 'repair')).id, run.id);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('reported approval cannot hide an unresolved finding or a failed check', async () => {
+  const f = fixture({ maxRetries: 1 }); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend([{ content: 'wrong\n' }, { content: 'still-wrong\n' }],
+      [input => review(input, false), input => ({ ...review(input, true), resolvedFindingIds: [], checks: [{ id: 'value', outcome: 'fail' }] })]);
+    const run = await new Mode2Controller(store, backend).run(project, 'Set value to correct', 'open');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(store.openFindings(run.tasks[0].id).length, 1);
+    assert.equal((store.db.prepare('SELECT effective_approved FROM review_rounds ORDER BY round DESC LIMIT 1').get() as any).effective_approved, 0);
+    assert.throws(() => store.transition(run.tasks[0].id, 'AWAITING_USER', 'SATISFIED'), /Invalid|transition/i);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('worker evidence alone cannot satisfy Mode 2 and stale review is rejected', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend([{ content: 'correct\n' }], [input => {
+      assert.throws(() => store.transition(input.taskId, 'VERIFYING', 'SATISFIED'), /independent approval/);
+      assert.throws(() => validateReviewReport({ ...review(input, true), candidateCommit: 'old' }, input.candidateCommit), /stale/);
+      return review(input, true);
+    }]);
+    const run = await new Mode2Controller(store, backend).run(project, 'Set value to correct', 'gate');
+    assert.equal(run.state, 'SATISFIED');
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('repeated unchanged reviews pause without continuation', async () => {
+  const f = fixture({ noProgressThreshold: 2, maxRetries: 8 }); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend([{ content: 'wrong-1\n' }, { content: 'wrong-2\n' }, { content: 'wrong-3\n' }],
+      [input => review(input, false)]);
+    const run = await new Mode2Controller(store, backend).run(project, 'Set correct value', 'stalled');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'no_progress');
+    assert.equal(store.counter(run.tasks[0].id, 'repair').noProgressCount, 2);
+    assert.equal(backend.reviewInputs.length, 3);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('one explicit continuation is bounded and progress after repair resets stagnation', async () => {
+  const f = fixture({ noProgressThreshold: 1, maxRetries: 8, maxStagnationContinuations: 1 }); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend([{ content: 'wrong-1\n' }, { content: 'wrong-2\n' }, { content: 'correct\n' }],
+      [input => review(input, false), input => review(input, false), input => review(input, true, [], ['value'])]);
+    let adviceCalls = 0;
+    const run = await new Mode2Controller(store, backend).run(project, 'Set correct value', 'continuation', undefined,
+      async () => { adviceCalls++; return { action: 'continue', guidance: 'Inspect the exact desired value and replace it.' }; });
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal(adviceCalls, 1);
+    assert.equal(store.counter(run.tasks[0].id, 'repair').continuationCount, 1);
+    assert.equal(store.counter(run.tasks[0].id, 'repair').noProgressCount, 0);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('continuation cap pauses after another unchanged review', async () => {
+  const f = fixture({ noProgressThreshold: 1, maxRetries: 8, maxStagnationContinuations: 1 }); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const backend = new MockMode2Backend(Array.from({ length: 4 }, (_, i) => ({ content: `wrong-${i}\n` })), [input => review(input, false)]);
+    let adviceCalls = 0;
+    const run = await new Mode2Controller(store, backend).run(project, 'Set correct value', 'bounded', undefined,
+      async () => { adviceCalls++; return { action: 'continue', guidance: 'Try the exact target value.' }; });
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'no_progress');
+    assert.equal(adviceCalls, 1);
+    assert.equal(store.counter(run.tasks[0].id, 'repair').continuationCount, 1);
+    assert.equal(backend.reviewInputs.length, 3);
+  } finally { store.close(); f.cleanup(); }
+});

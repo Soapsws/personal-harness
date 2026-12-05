@@ -1,5 +1,6 @@
 import { AppServer } from './spike.ts';
 import type { ContextInput, ModeAgentBackend, WorkerInput, WorkerReport } from './mode1.ts';
+import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from './mode2.ts';
 
 const routeSchema = {
   type: 'object', additionalProperties: false,
@@ -25,6 +26,24 @@ const workerSchema = {
   properties: { complete: { type: 'boolean' }, satisfactory: { type: 'boolean' }, summary: { type: 'string' },
     checks: { type: 'array', items: { type: 'string' } }, blocker: { type: ['string', 'null'] } }
 };
+const mode2WorkerSchema = {
+  ...workerSchema,
+  required: [...workerSchema.required, 'approach'],
+  properties: { ...workerSchema.properties, approach: { type: 'string' } }
+};
+const reviewSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['candidateCommit', 'approved', 'findings', 'resolvedFindingIds', 'checks', 'summary'],
+  properties: {
+    candidateCommit: { type: 'string' }, approved: { type: 'boolean' }, summary: { type: 'string' },
+    findings: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['id', 'description', 'evidence'],
+      properties: { id: { type: 'string' }, description: { type: 'string' }, evidence: { type: 'string' } } } },
+    resolvedFindingIds: { type: 'array', items: { type: 'string' } },
+    checks: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['id', 'outcome'], properties: { id: { type: 'string' }, outcome: { type: 'string', enum: ['pass', 'fail'] } } } }
+  }
+};
 
 function finalJson(messages: string[]) {
   const last = messages.at(-1);
@@ -33,9 +52,11 @@ function finalJson(messages: string[]) {
   catch { throw new Error(`Codex final message was not JSON: ${last.slice(0, 160)}`); }
 }
 
-export class CodexModeBackend implements ModeAgentBackend {
+export class CodexModeBackend implements Mode2Backend {
   private readonly server: AppServer;
   private lastThreadId: string | null = null;
+  private mode2WorkerThreadId: string | null = null;
+  private mode2ReviewerThreadId: string | null = null;
   private eventCursor = 0;
   private tokenCursor = 0;
   private constructor(server: AppServer) { this.server = server; }
@@ -87,6 +108,51 @@ export class CodexModeBackend implements ModeAgentBackend {
     });
     if (turn.status !== 'completed') return { turnStatus: turn.status as WorkerReport['turnStatus'], complete: false,
       satisfactory: false, summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}` };
+    return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+
+  async implementMode2(input: Mode2WorkerInput) {
+    if (!this.mode2WorkerThreadId) {
+      const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never' });
+      this.mode2WorkerThreadId = thread.thread.id;
+    }
+    this.lastThreadId = this.mode2WorkerThreadId;
+    const prompt = `You are the Mode 2 implementation worker. Work only in the assigned Git worktree.\n` +
+      `ORIGINAL request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Artifact refs: ${JSON.stringify(input.artifactRefs)}\nRound: ${input.round}\n` +
+      `Open reviewer findings to repair: ${JSON.stringify(input.openFindings)}\n` +
+      `Continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
+      `Implement or repair, check your work, and report only checks actually performed. ` +
+      `Do not claim success if a finding remains or work is partial. Include a short approach description.`;
+    const turn = await this.server.turn(this.mode2WorkerThreadId!, prompt, input.workspacePath, 120000, 'never', {
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
+      outputSchema: mode2WorkerSchema
+    });
+    if (turn.status !== 'completed') return { turnStatus: turn.status, complete: false, satisfactory: false,
+      summary: `Codex turn ${turn.status}`, checks: [], blocker: `Codex turn ${turn.status}`, approach: 'interrupted' };
+    return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+
+  async reviewMode2(input: ReviewInput): Promise<ReviewReport> {
+    if (!this.mode2ReviewerThreadId) {
+      const thread = await this.server.request('thread/start', { cwd: input.snapshotPath, sandbox: 'read-only', approvalPolicy: 'never' });
+      this.mode2ReviewerThreadId = thread.thread.id;
+    }
+    this.lastThreadId = this.mode2ReviewerThreadId;
+    const prompt = `You are an independent Mode 2 arbiter. Review the immutable candidate snapshot in your current directory. ` +
+      `Do not rely on the worker's private reasoning or self-assessment; neither is supplied.\n` +
+      `ORIGINAL request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Relevant artifact refs: ${JSON.stringify(input.artifactRefs)}\n` +
+      `Candidate commit (verify it): ${input.candidateCommit}\nReview round: ${input.round}\n` +
+      `Previously open finding IDs and evidence: ${JSON.stringify(input.openFindings)}\n` +
+      `Inspect the candidate, run appropriate read-only checks, report concrete defects with stable IDs and evidence, ` +
+      `and explicitly list IDs independently verified as resolved. Approve only if the current candidate satisfies the request and no findings remain. ` +
+      `Echo the exact candidate commit in the structured report.`;
+    const turn = await this.server.turn(this.mode2ReviewerThreadId!, prompt, input.snapshotPath, 120000, 'never', {
+      sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: reviewSchema
+    });
+    if (turn.status !== 'completed') return { turnStatus: turn.status as ReviewReport['turnStatus'], candidateCommit: input.candidateCommit,
+      approved: false, findings: [], resolvedFindingIds: [], checks: [], summary: `Codex review turn ${turn.status}` };
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
   }
 }

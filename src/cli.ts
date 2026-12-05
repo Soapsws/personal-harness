@@ -7,6 +7,8 @@ import { Mode1Controller } from './mode1-controller.ts';
 import { MockModeBackend, defaultMode1Decision } from './mode1.ts';
 import { CodexModeBackend } from './codex-mode-backend.ts';
 import type { Mode } from './router.ts';
+import { Mode2Controller } from './mode2-controller.ts';
+import { MockMode2Backend, defaultMode2Decision } from './mode2.ts';
 
 function option(name: string) {
   const index = process.argv.indexOf(name);
@@ -15,7 +17,7 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|status|events|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|status|events|artifact> [options]');
   const store = new Store(loadConfig(option('--data-dir') ? { dataDir: option('--data-dir') } : {}));
   try {
     if (command === 'init') {
@@ -38,6 +40,25 @@ async function main() {
       const request = readFileSync(promptFile, 'utf8');
       const backend = command === 'mode1-demo' ? new MockModeBackend(defaultMode1Decision) : await CodexModeBackend.open();
       try { console.log(JSON.stringify(await new Mode1Controller(store, backend).run(projectId, request, key, override), null, 2)); }
+      finally { if (backend instanceof CodexModeBackend) await backend.close(); }
+    } else if (command === 'mode2-demo' || command === 'mode2-run') {
+      const repo = option('--repo'), promptFile = option('--prompt-file'), key = option('--key');
+      if (!repo || !promptFile || !key) throw new Error('--repo, --prompt-file and --key required');
+      if (command === 'mode2-run' && !process.argv.includes('--live')) throw new Error('mode2-run requires explicit --live');
+      const overrideText = option('--mode');
+      const override = overrideText === undefined ? undefined : Number(overrideText) as Mode;
+      if (override !== undefined && ![1, 2, 3, 4].includes(override)) throw new Error('--mode must be 1-4');
+      const projectId = store.registerProject(repo);
+      const request = readFileSync(promptFile, 'utf8');
+      const backend = command === 'mode2-demo'
+        ? new MockMode2Backend([{ content: 'wrong\n' }, { content: 'correct\n' }], [
+          input => ({ turnStatus: 'completed', candidateCommit: input.candidateCommit, approved: false,
+            findings: [{ id: 'value', description: 'wrong value', evidence: 'value.txt contains wrong' }],
+            resolvedFindingIds: [], checks: [{ id: 'value', outcome: 'fail' }], summary: 'repair needed' }),
+          input => ({ turnStatus: 'completed', candidateCommit: input.candidateCommit, approved: true,
+            findings: [], resolvedFindingIds: ['value'], checks: [{ id: 'value', outcome: 'pass' }], summary: 'current candidate approved' })
+        ], defaultMode2Decision) : await CodexModeBackend.open();
+      try { console.log(JSON.stringify(await new Mode2Controller(store, backend).run(projectId, request, key, override), null, 2)); }
       finally { if (backend instanceof CodexModeBackend) await backend.close(); }
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');
