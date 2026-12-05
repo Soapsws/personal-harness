@@ -264,13 +264,24 @@ function GraphPanel() {
 function EventPanel() {
   const events = useView(v => v.events), runId = useView(v => v.runId),projectId=useView(v=>v.projectId),set=useView(v=>v.set);
   const [filter, setFilter] = useState('');
+  const [taskFilter,setTaskFilter]=useState(''),[sourceFilter,setSourceFilter]=useState(''),
+    [typeFilter,setTypeFilter]=useState('');
   const [selectedId,setSelectedId]=useState<string|null>(null);
   const [older,setOlder]=useState<Event[]>([]),[loadingOlder,setLoadingOlder]=useState(false),[exhausted,setExhausted]=useState(false);
-  useEffect(()=>{setOlder([]);setExhausted(false);setSelectedId(null);},[projectId]);
+  useEffect(()=>{setOlder([]);setExhausted(false);setSelectedId(null);
+    setTaskFilter('');setSourceFilter('');setTypeFilter('');},[projectId]);
   const all=useMemo(()=>{const byId=new Map(older.concat(events).map(event=>[event.id,event]));
     return [...byId.values()].sort((a,b)=>a.sequence-b.sequence);},[older,events]);
-  const rows = useMemo(() => all.filter(e => (!runId || e.runId===runId) &&
-    (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))), [all,runId,filter]);
+  const scoped=useMemo(()=>all.filter(event=>!runId || event.runId===runId),[all,runId]);
+  const choices=useMemo(()=>({
+    tasks:[...new Set(scoped.map(event=>event.taskId).filter((id):id is string=>!!id))].sort(),
+    sources:[...new Set(scoped.map(event=>event.source))].sort(),
+    types:[...new Set(scoped.map(event=>event.type))].sort()
+  }),[scoped]);
+  const rows = useMemo(() => scoped.filter(e => (!taskFilter || e.taskId===taskFilter) &&
+    (!sourceFilter || e.source===sourceFilter) && (!typeFilter || e.type===typeFilter) &&
+    (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))),
+    [scoped,taskFilter,sourceFilter,typeFilter,filter]);
   const selected=rows.find(event=>event.id===selectedId);
   const loadOlder=async()=>{if(!projectId||loadingOlder||exhausted||older.length>=5000)return;
     const before=all[0]?.sequence;if(!before)return;setLoadingOlder(true);
@@ -286,8 +297,14 @@ function EventPanel() {
   const parent = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 32,
     overscan: 10 });
-  return <div className="panel events"><div className="filter"><input aria-label="Filter events" placeholder="Filter events" value={filter}
-    onChange={e=>setFilter(e.target.value)}/><button disabled={!all.length||loadingOlder||exhausted||older.length>=5000}
+  return <div className="panel events"><div className="filter"><input aria-label="Search event payloads" placeholder="Search events" value={filter}
+    onChange={e=>setFilter(e.target.value)}/><select aria-label="Filter event task" value={taskFilter}
+      onChange={e=>setTaskFilter(e.target.value)}><option value="">All tasks</option>{choices.tasks.map(id=><option key={id} value={id}>{short(id)}</option>)}</select>
+    <select aria-label="Filter event source" value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}>
+      <option value="">All sources</option>{choices.sources.map(source=><option key={source} value={source}>{source}</option>)}</select>
+    <select aria-label="Filter event type" value={typeFilter} onChange={e=>setTypeFilter(e.target.value)}>
+      <option value="">All types</option>{choices.types.map(type=><option key={type} value={type}>{type}</option>)}</select>
+    <button disabled={!all.length||loadingOlder||exhausted||older.length>=5000}
     onClick={()=>void loadOlder()}>{loadingOlder?'Loading…':'Older'}</button><span>{rows.length} shown</span></div>
     <div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
       {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <button key={event.id}
