@@ -183,13 +183,13 @@ function ProjectPanel() {
   return <div className="panel pad"><div className="inline"><input aria-label="Repository path" placeholder="Repository path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
     {projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
       onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
-    <div className="section-label">CONVERSATIONS <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
+    <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
     {conversations.map(item=><button key={item.id} className={`row ${conversationId===item.id?'active':''}`}
       onClick={()=>{if(conversationId===item.id){
         const linked=latestConversationRunId(useView.getState().conversation);
         if(linked)set({runId:linked});
       }else set({conversationId:item.id,runId:null});}}><strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>)}
-    <div className="section-label">RUNS {runs.length}</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
+    <div className="section-label">Runs {runs.length}</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
       onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code>
       <em className={`protocol mode-label ${modeTone(run.tasks[0]?.selectedMode??null)}`}>{modeName(run.tasks[0]?.selectedMode??null)}</em></span>
       <small>{run.tasks.length} {run.tasks.length===1?'task':'tasks'} · {run.originalRequest}</small></button>)}
@@ -235,7 +235,7 @@ function ConversationPanel() {
   };
   return <div className="conversation"><div className="transcript">
     {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
-      <div className="section-label">{message.role.toUpperCase()} · {time(message.createdAt)}{message.runId?` · RUN ${short(message.runId)}`:''}</div>
+      <div className="section-label">{message.role} · {time(message.createdAt)}{message.runId?` · run ${short(message.runId)}`:''}</div>
       {message.content}
       {message.role==='user' && !message.id.startsWith('task_') && message.runState==='RUNNING' && message.runId &&
         <button onClick={()=>void interruptDiscussion(message.runId!)}>Interrupt discussion</button>}
@@ -246,7 +246,7 @@ function ConversationPanel() {
           <button disabled={!chatAnswers[message.id]?.trim()} onClick={()=>void resumeDiscussion(message.id)}>Resume discussion</button></div></div>}
       </div>)}
     {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
-      <div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>}
+      <div className="message user"><div className="section-label">Request · {time(run.createdAt)}</div>{run.originalRequest}</div>}
       </>
       : !conversation?.messages.length && <div className="empty">{projectId?'Enter a request.':'Select a project.'}</div>}
     </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Scope change {short(sourceAmendmentId)} · source run must finish first</small>
@@ -358,12 +358,12 @@ function InspectorPanel() {
   return <div className="panel pad">{run ? <>
     <div className="inspector-run"><code title={run.id}>{short(run.id)}</code><span title={run.originalRequest}>{run.originalRequest}</span></div>
     <div className="overview-grid">
-      <div><small>STATE</small><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b></div>
-      <div><small>PROTOCOL</small><b className={`protocol ${modeTone(primary?.selectedMode??null)}`}>{modeName(primary?.selectedMode??null)}</b></div>
-      <div><small>TASKS</small><b>{completed}/{run.tasks.length} final</b></div>
-      <div><small>AGENTS</small><b>{inspection?.invocations.length??0}</b></div>
-      <div><small>TESTS</small><b className="tone-green">{inspection?.tests.length??0}</b></div>
-      <div><small>FINDINGS</small><b className={openFindings?'tone-danger':''}>{openFindings} open</b></div>
+      <div><small>State</small><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b></div>
+      <div><small>Protocol</small><b className={`protocol ${modeTone(primary?.selectedMode??null)}`}>{modeName(primary?.selectedMode??null)}</b></div>
+      <div><small>Tasks</small><b>{completed}/{run.tasks.length} final</b></div>
+      <div><small>Agents</small><b>{inspection?.invocations.length??0}</b></div>
+      <div><small>Tests</small><b className="tone-green">{inspection?.tests.length??0}</b></div>
+      <div><small>Findings</small><b className={openFindings?'tone-danger':''}>{openFindings} open</b></div>
     </div>
     <div className="inspector-signals"><span>{selected.length} events</span><span>{pending} waiting</span>
       <span title={latest?.type??''}>Latest: <b className={`protocol ${eventTone(latest?.type??'')}`}>{latest?.type??'—'}</b></span></div>
@@ -374,22 +374,22 @@ function InspectorPanel() {
       <small>Task {invocation.taskId}</small><small>Backend {invocation.backend} · Session {invocation.sessionId??'unavailable'}</small>
       <small>Started {new Date(invocation.startedAt).toLocaleString()}{invocation.completedAt?
         ` · Ended ${new Date(invocation.completedAt).toLocaleString()}`:' · still recorded as active'}</small>
-      <div className="section-label">TASK CHECKPOINTS</div>{checkpoints.length?checkpoints.map(item=><div className="detail" key={item.id}>
+      <div className="section-label">Task checkpoints</div>{checkpoints.length?checkpoints.map(item=><div className="detail" key={item.id}>
         <span>{item.phase}</span><small>{time(item.createdAt)}{item.candidateCommit?` · ${short(item.candidateCommit)}`:''}</small></div>):
         <small>No checkpoints.</small>}
-      <div className="section-label">THREAD HANDOFFS</div>{handoffs.length?handoffs.map(item=><div className="detail stack" key={item.id}>
+      <div className="section-label">Thread handoffs</div>{handoffs.length?handoffs.map(item=><div className="detail stack" key={item.id}>
         <div><b>{item.status}</b><small>{time(item.createdAt)}</small></div>
         <small>{short(item.fromSessionId)} → {short(item.toSessionId)} · {item.trigger}</small></div>):
         <small>No handoffs.</small>}
-      <div className="section-label">RECENT TASK EVENTS</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
+      <div className="section-label">Recent task events</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
         <code>#{event.sequence}</code><span>{event.type}</span><small>{time(event.at)}</small></div>):
         <small>No recent events.</small>}</div>}
-    <div className="section-label">TASKS</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
+    <div className="section-label">Tasks</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
       <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
       {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}
-    {!!inspection?.invocations.length && <><div className="section-label">RECENT AGENTS</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
+    {!!inspection?.invocations.length && <><div className="section-label">Recent agents</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
       <span className="tone-blue">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
-    {primary?.candidateCommit && <div className="metric"><span>CANDIDATE</span><code>{short(primary.candidateCommit)}</code></div>}</>:
+    {primary?.candidateCommit && <div className="metric"><span>Candidate</span><code>{short(primary.candidateCommit)}</code></div>}</>:
     <div className="empty">No run selected.</div>}</div>;
 }
 
@@ -408,12 +408,12 @@ function ResourcePanel() {
   const quota=inspection?.resources.map(row=>({at:row.at,sample:JSON.parse(row.sampleJson)})).find(row=>row.sample.kind==='account_quota');
   const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
   return <div className="panel pad">
-    <div className="metric"><span>QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
+    <div className="metric"><span>Quota</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
     <Suspense fallback={<p className="muted">Loading chart…</p>}><QuotaPlot samples={inspection?.resources ?? []}/></Suspense>
     {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
       <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
-    <div className="metric"><span>ENERGY Δ</span><b>{energy ?? 'unknown'}</b></div>
-    <div className="section-label">ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
+    <div className="metric"><span>Energy Δ</span><b>{energy ?? 'unknown'}</b></div>
+    <div className="section-label">Energy events</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
       <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
     {!inspection && <div className="empty">No run selected.</div>}</div>;
 }
@@ -476,11 +476,11 @@ function MemoryPanel() {
 
 function TestingPanel() {
   const inspection=useView(v=>v.inspection);
-  return <div className="panel pad"><div className="metric"><span>TESTS</span><b>{inspection?.tests.length ?? '—'}</b></div>
-    <div className="metric"><span>OPEN FINDINGS</span><b>{inspection?.findings.filter(item=>item.status==='open').length ?? '—'}</b></div>
-    <div className="section-label">TEST RESULTS</div>{inspection?.tests.map(item=><div className="detail" key={item.id}>
+  return <div className="panel pad"><div className="metric"><span>Tests</span><b>{inspection?.tests.length ?? '—'}</b></div>
+    <div className="metric"><span>Open findings</span><b>{inspection?.findings.filter(item=>item.status==='open').length ?? '—'}</b></div>
+    <div className="section-label">Test results</div>{inspection?.tests.map(item=><div className="detail" key={item.id}>
       <code>{short(item.taskId)}</code><span>{item.outcome}</span><small title={item.evidenceJson}>Evidence</small></div>)}
-    <div className="section-label">FINDINGS</div>{inspection?.findings.map(item=><div className="detail" key={item.id}>
+    <div className="section-label">Findings</div>{inspection?.findings.map(item=><div className="detail" key={item.id}>
       <code>{short(item.id)}</code><span>{item.status}</span><small title={item.evidenceJson}>Evidence</small></div>)}
     {!inspection && <div className="empty">No run selected.</div>}</div>;
 }
@@ -538,7 +538,7 @@ function ControlsPanel() {
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
     {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
     {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
-    <div className="section-label">SCOPE CHANGES</div>
+    <div className="section-label">Scope changes</div>
     <p className="muted">Changes apply to a new task. Interrupt the current run if needed.</p>
     {run && <><textarea className="wide" aria-label="Proposed scope change" placeholder="Describe the requested change"
       value={amendment} onChange={event=>setAmendment(event.target.value)} maxLength={4000}/>
@@ -547,7 +547,7 @@ function ControlsPanel() {
       <p>{item.content}</p>{item.followUpRunIds && <small>Follow-up runs: {item.followUpRunIds.split(',').map(short).join(', ')}</small>}
       <button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
     {drafted && <p className="muted">Draft ready in Conversation.</p>}
-    <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
+    <div className="section-label">Apply accepted candidate</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
       <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??
       (applyPreview?.status==='applied'?'Candidate applied.':'No accepted candidate.')}</p>}
@@ -560,7 +560,7 @@ function ControlsPanel() {
 
 function CodePanel() {
   const diff=useView(v=>v.diff), run=useView(v=>v.run);
-  return <div className="panel pad">{diff ? <><div className="metric"><span>COMMIT</span><code>{diff.commit}</code></div>
+  return <div className="panel pad">{diff ? <><div className="metric"><span>Commit</span><code>{diff.commit}</code></div>
     {diff.truncated && <p className="muted">Diff truncated at 200,000 characters.</p>}
     <pre className="diff">{diff.diff || 'Candidate commit has no textual diff.'}</pre></>:
     <div className="empty">{run?'No candidate diff.':'No run selected.'}</div>}</div>;

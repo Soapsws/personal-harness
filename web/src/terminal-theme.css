@@ -1,7 +1,7 @@
-/* Labels lead; data uses lighter weight and restrained protocol color. */
+/* A quiet system type scale; reserve monospace for identifiers and event data. */
 :root {
   color-scheme: dark;
-  --font-ui: "Helvetica Neue", Arial, sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-data: "SF Mono", Menlo, Consolas, monospace;
   font: 400 12px/1.34 var(--font-ui);
   font-synthesis: none;
@@ -54,9 +54,9 @@ code, time { font-size: 10.5px; }
 .toolbar button.open { color: #a9a69e; }
 .toolbar button.active { color: var(--label); background: transparent; border: 0; border-bottom: 1px solid #ba8b41; }
 .section-label {
-  margin: 9px 0 4px; color: #e4c384;
-  font: 600 10.5px/1.25 var(--font-ui);
-  letter-spacing: .025em;
+  margin: 9px 0 4px; color: #bda779;
+  font: 500 11px/1.25 var(--font-ui);
+  letter-spacing: 0;
 }
 .error { padding: 5px 10px; color: #ffaaaa; background: #150505; border-bottom: 1px solid #874040; }
 
@@ -73,13 +73,13 @@ code, time { font-size: 10.5px; }
   --dv-tab-font-size: 12px;
 }
 .dockview-theme-dark .dv-tabs-and-actions-container { border-bottom: 1px solid var(--line); }
-.dockview-theme-dark .dv-tab { border-right: 0; font-family: var(--font-ui); font-weight: 600; }
+.dockview-theme-dark .dv-tab { border-right: 0; font-family: var(--font-ui); font-weight: 500; }
 .dockview-theme-dark .dv-tab.dv-active-tab { border-bottom: 1px solid var(--accent); }
 .pad { padding: 8px 10px; }
 .panel h2 { margin: 0 0 7px; color: var(--label); font: 600 12px/1.25 var(--font-ui); letter-spacing: 0; }
 .empty { padding: 10px; color: var(--dim); line-height: 1.4; }
 .row { gap: 1px; padding: 5px 5px; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; }
-.row strong { color: #d4d0c6; font-size: 12px; font-weight: 600; }
+.row strong { color: #d4d0c6; font-size: 12px; font-weight: 500; }
 .row small { font-family: var(--font-data); font-size: 10.5px; }
 .row:hover, .event-row:hover, .version-row:hover, .agent-row:hover { background: #17140d; }
 .row.active, .agent-row.active, .event-row.active {
@@ -110,7 +110,7 @@ code, time { font-size: 10.5px; }
 }
 .message.user, .message.assistant, .message.system { border-color: var(--line); }
 .message p { margin: 5px 0 0; color: var(--muted); }
-.message .section-label { margin: 0 0 5px; color: var(--label); font: 600 10px/1.25 var(--font-ui); letter-spacing: 0; }
+.message .section-label { margin: 0 0 5px; color: #b8b4a9; font: 500 10.5px/1.25 var(--font-ui); letter-spacing: 0; }
 .composer { padding: 8px 11px; background: transparent; border-top: 1px solid var(--line); }
 .composer textarea { height: 58px; min-height: 58px; border-color: #6b542d; font: 12px/1.4 var(--font-ui); }
 .composer .inline { margin-top: 5px; gap: 6px; }
@@ -151,15 +151,15 @@ code, time { font-size: 10.5px; }
 .event-row .protocol { color: var(--tone, var(--muted)); font-weight: 400; }
 .event-detail { padding: 7px; background: transparent; border-top: 1px solid var(--line); }
 .metric, .detail { gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line-soft); }
-.metric span { color: var(--label); font: 600 11px/1.25 var(--font-ui); letter-spacing: 0; }
+.metric span { color: #bcb8af; font: 500 11px/1.25 var(--font-ui); letter-spacing: 0; }
 .metric b, .metric code { color: #a9a69e; font-weight: 400; }
 .inspector-run { display: flex; align-items: baseline; gap: 9px; padding: 2px 0 7px; border-bottom: 1px solid var(--line); }
 .inspector-run code { color: var(--accent); }
 .inspector-run span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #c8ced0; }
 .overview-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-bottom: 1px solid var(--line); }
 .overview-grid>div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 4px 7px 0; }
-.overview-grid small { color: var(--label); font: 600 11px/1.2 var(--font-ui); letter-spacing: 0; }
-.overview-grid b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #a9a69e; font: 400 10.5px/1.3 var(--font-data); }
+.overview-grid small { color: #bdb9af; font: 500 11px/1.2 var(--font-ui); letter-spacing: 0; }
+.overview-grid b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #a9a69e; font: 400 11px/1.3 var(--font-ui); font-variant-numeric: tabular-nums; }
 .overview-grid b.state.satisfied, .overview-grid b.protocol.tone-green, .overview-grid b.tone-green { color: #70ad6c; }
 .overview-grid b.state.failed, .overview-grid b.state.interrupted, .overview-grid b.tone-danger { color: #b97575; }
 .overview-grid b.state.active, .overview-grid b.state.running, .overview-grid b.state.ready, .overview-grid b.state.routing,
