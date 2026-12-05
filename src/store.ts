@@ -414,8 +414,11 @@ export class Store {
     return Number(result.lastInsertRowid);
   }
 
-  eventsAfter(projectId: string, after = 0): ExecutionEvent[] {
-    const rows = this.db.prepare('SELECT * FROM events WHERE project_id = ? AND sequence > ? ORDER BY sequence').all(projectId, after) as any[];
+  eventsAfter(projectId: string, after = 0, limit = 500): ExecutionEvent[] {
+    if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 5000)
+      throw new Error('invalid event page');
+    const rows = this.db.prepare('SELECT * FROM events WHERE project_id = ? AND sequence > ? ORDER BY sequence LIMIT ?')
+      .all(projectId, after, limit) as any[];
     return rows.map(row => ({ sequence: row.sequence, id: row.id, at: row.at, projectId: row.project_id,
       runId: row.run_id, taskId: row.task_id, type: row.type, source: row.source, payload: JSON.parse(row.payload_json) }));
   }

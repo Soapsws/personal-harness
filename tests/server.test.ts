@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store.ts';
+import { loadConfig } from '../src/config.ts';
+import { buildServer } from '../src/server.ts';
+
+test('loopback API authenticates, starts a mock run, and pages durable events', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-server-')), repo = join(root, 'repo'); mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
+  const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
+  const { app } = await buildServer(store, 'test-secret');
+  const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
+    authorization: 'Bearer test-secret' };
+  try {
+    assert.equal((await app.inject({ method: 'GET', url: '/api/projects',
+      headers: { host: headers.host } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/projects', headers: {
+      ...headers, origin: 'http://evil.example' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/projects', headers: {
+      ...headers, host: 'evil.example' } })).statusCode, 403);
+    const auth = await app.inject({ method: 'GET', url: '/auth?token=test-secret', headers: { host: headers.host } });
+    assert.equal(auth.statusCode, 302);
+    assert.match(auth.headers['set-cookie'] as string, /HttpOnly; SameSite=Strict/);
+    const project = await app.inject({ method: 'POST', url: '/api/projects', headers,
+      payload: { repoPath: repo } });
+    assert.equal(project.statusCode, 200);
+    const projectId = project.json().projectId;
+    await app.ready();
+    const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
+    const received = new Promise<any>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('no streamed event')), 3000);
+      socket.on('message', (data: Buffer) => {
+        const event = JSON.parse(data.toString());
+        if (event.type === 'run.created') { clearTimeout(timeout); resolve(event); }
+      });
+    });
+    const started = await app.inject({ method: 'POST', url: '/api/runs', headers,
+      payload: { projectId, request: 'Say hello', key: 'one', mode: 'mock' } });
+    assert.equal(started.statusCode, 202);
+    const runId = started.json().runId;
+    assert.ok(runId);
+    assert.equal((await received).runId, runId);
+    socket.terminate();
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('mock run did not complete')), 3000);
+      const check = setInterval(() => {
+        if (store.run(runId).state === 'SATISFIED') { clearInterval(check); clearTimeout(timeout); resolve(); }
+      }, 20);
+    });
+    const run = await app.inject({ method: 'GET', url: `/api/runs/${runId}`, headers });
+    assert.equal(run.json().state, 'SATISFIED');
+    const inspection = await app.inject({ method: 'GET', url: `/api/runs/${runId}/inspection`, headers });
+    assert.equal(inspection.json().tasks.length, 1);
+    assert.equal(inspection.json().invocations[0].status, 'completed');
+    assert.deepEqual((await app.inject({ method: 'GET', url: `/api/projects/${projectId}/artifacts`, headers })).json(), []);
+    const events = await app.inject({ method: 'GET', url: `/api/events?projectId=${projectId}&limit=2`, headers });
+    assert.equal(events.json().events.length, 2);
+    const next = await app.inject({ method: 'GET',
+      url: `/api/events?projectId=${projectId}&after=${events.json().events[1].sequence}`, headers });
+    assert.ok(next.json().events.length > 0);
+    assert.ok(next.json().events.every((event: any) => event.sequence > events.json().events[1].sequence));
+  } finally { await app.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
+});

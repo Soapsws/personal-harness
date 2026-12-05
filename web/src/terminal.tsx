@@ -1,0 +1,275 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
+import { ReactFlow, Background, Controls, type Node, type Edge } from '@xyflow/react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { create } from 'zustand';
+
+type Task = { id: string; state: string; phase: string; selectedMode: number | null; parentId?: string | null;
+  candidateCommit: string | null; reasonCode: string | null };
+type Run = { id: string; projectId: string; originalRequest: string; state: string; createdAt: string; tasks: Task[] };
+type Project = { id: string; repoPath: string; createdAt: string };
+type Event = { id: string; sequence: number; at: string; projectId: string; runId: string | null;
+  taskId: string | null; type: string; source: string; payload: Record<string, unknown> };
+type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
+  graph: Array<{nodeKey:string;kind:string;state:string;dependenciesJson:string;selectedMode:number|null;childRunId:string|null}>;
+  invocations: Array<{id:string;taskId:string;role:string;sessionId:string|null;status:string;startedAt:string;completedAt:string|null}>;
+  checkpoints: Array<{id:string;taskId:string;phase:string;createdAt:string}>;
+  findings: Array<{id:string;taskId:string;status:string;evidenceJson:string}>;
+  tests: Array<{id:string;taskId:string;outcome:string;evidenceJson:string}>;
+  energy: Array<{id:string;taskId:string;delta:number;policyVersion:string;evidenceJson:string}>;
+  resources: Array<{at:string;sampleJson:string}>;
+  humanRequests: Array<{id:string;taskId:string;status:string;question:string;answer:string|null}> };
+type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
+type View = { projectId: string | null; runId: string | null; projects: Project[]; runs: Run[]; run: Run | null;
+  inspection: Inspection | null; artifacts: Artifact[]; events: Event[]; connected: boolean; error: string | null; set: (patch: Partial<View>) => void;
+  addEvents: (events: Event[]) => void };
+const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
+  runId: localStorage.getItem('harness-run'), projects: [], runs: [], run: null, inspection: null, artifacts: [],
+  events: [], connected: false, error: null, set: patch => {
+    if ('projectId' in patch) patch.projectId ? localStorage.setItem('harness-project', patch.projectId) : localStorage.removeItem('harness-project');
+    if ('runId' in patch) patch.runId ? localStorage.setItem('harness-run', patch.runId) : localStorage.removeItem('harness-run');
+    set(patch);
+  },
+  addEvents: incoming => set(state => {
+    const seen = new Set(state.events.map(event => event.id));
+    const merged = state.events.concat(incoming.filter(event => !seen.has(event.id))).sort((a,b) => a.sequence-b.sequence);
+    return { events: merged.slice(-1000) };
+  }) }));
+const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+  const response = await fetch(path, { credentials: 'same-origin', ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers } });
+  if (!response.ok) throw new Error(`${response.status}: ${(await response.json().catch(() => ({}))).error ?? response.statusText}`);
+  return response.json();
+};
+const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
+const time = (date: string) => new Date(date).toLocaleTimeString();
+const loadProjects = async () => useView.getState().set({ projects: await request<Project[]>('/api/projects') });
+const loadRuns = async (projectId: string) => useView.getState().set({ runs: await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`) });
+const loadRun = async (runId: string) => useView.getState().set({ run: await request<Run>(`/api/runs/${encodeURIComponent(runId)}`) });
+const loadInspection = async (runId: string) => useView.getState().set({ inspection: await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`) });
+const loadArtifacts = async (projectId: string) => useView.getState().set({ artifacts: await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`) });
+
+function useConnection() {
+  const projectId = useView(v => v.projectId), runId = useView(v => v.runId);
+  useEffect(() => { void loadProjects().catch(error => useView.getState().set({ error: String(error) })); }, []);
+  useEffect(() => {
+    if (!projectId) return;
+    let closed = false, socket: WebSocket | undefined, refresh: number | undefined;
+    useView.getState().set({ events: [], connected: false });
+    const start = async () => {
+      await loadRuns(projectId);
+      await loadArtifacts(projectId);
+      let after = 0;
+      while (!closed) {
+        const page = await request<{ events: Event[] }>(`/api/events?projectId=${encodeURIComponent(projectId)}&after=${after}&limit=500`);
+        useView.getState().addEvents(page.events);
+        if (page.events.length) after = page.events.at(-1)!.sequence;
+        if (page.events.length < 500) break;
+      }
+      if (closed) return;
+      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${scheme}//${location.host}/api/events/stream?projectId=${encodeURIComponent(projectId)}&after=${after}`);
+      socket.onopen = () => useView.getState().set({ connected: true });
+      socket.onmessage = message => {
+        const event = JSON.parse(message.data) as Event;
+        useView.getState().addEvents([event]);
+        if (refresh) clearTimeout(refresh);
+        refresh = window.setTimeout(() => {
+          void loadRuns(projectId);
+          const selected = useView.getState().runId;
+          if (selected) { void loadRun(selected); void loadInspection(selected); }
+          void loadArtifacts(projectId);
+        }, 250);
+      };
+      socket.onclose = () => { useView.getState().set({ connected: false });
+        if (!closed) window.setTimeout(() => { if (!closed) void start(); }, 1000); };
+    };
+    void start().catch(error => useView.getState().set({ error: String(error) }));
+    return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
+  }, [projectId]);
+  useEffect(() => { if (runId) {
+    void Promise.all([loadRun(runId),loadInspection(runId)]).catch(error => useView.getState().set({ error: String(error) }));
+  } else useView.getState().set({ run: null, inspection: null }); }, [runId]);
+}
+
+function ProjectPanel() {
+  const projects = useView(v => v.projects), projectId = useView(v => v.projectId), runs = useView(v => v.runs);
+  const runId = useView(v => v.runId), set = useView(v => v.set);
+  const [path, setPath] = useState('');
+  const register = async () => {
+    try { const row = await request<{projectId:string}>('/api/projects', { method: 'POST', body: JSON.stringify({repoPath:path}) });
+      await loadProjects(); set({ projectId: row.projectId, runId: null }); setPath(''); }
+    catch (error) { set({ error: String(error) }); }
+  };
+  return <div className="panel pad"><h2>Projects</h2><div className="inline"><input aria-label="Repository path" placeholder="/path/to/git/repo" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
+    <div className="section-label">REGISTERED</div>{projects.map(project => <button key={project.id} className={`row ${projectId===project.id?'active':''}`}
+      onClick={() => set({ projectId: project.id, runId: null })}><strong>{project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>)}
+    <div className="section-label">RUNS</div>{runs.map(run => <button key={run.id} className={`row ${runId===run.id?'active':''}`}
+      onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code></span><small>{run.originalRequest}</small></button>)}
+  </div>;
+}
+
+function ConversationPanel() {
+  const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
+  const [prompt, setPrompt] = useState(''), [mode, setMode] = useState<string>('mock'), [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!projectId || !prompt.trim() || busy) return;
+    setBusy(true);
+    try { const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
+      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode) }) });
+      set({ runId: started.runId }); setPrompt(''); await loadRuns(projectId); }
+    catch (error) { set({ error: String(error) }); } finally { setBusy(false); }
+  };
+  return <div className="conversation"><div className="transcript">
+    {run ? <><div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>
+      <div className="message system"><div className="section-label">RUN {short(run.id)}</div><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b>
+      {run.tasks.map(task => <p key={task.id}>{task.phase} · {task.state}{task.reasonCode ? ` · ${task.reasonCode}` : ''}</p>)}
+      {run.tasks.some(task=>task.candidateCommit) && <p>Candidate: <code>{run.tasks.find(task=>task.candidateCommit)?.candidateCommit}</code></p>}</div></>
+      : <div className="empty">Select a run to inspect it, or submit a new task below.</div>}
+    </div><div className="composer"><textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
+      onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
+      <option value="mock">Mock demonstration</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
+      <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
+      <button disabled={!projectId || !prompt.trim() || busy} onClick={submit}>{busy?'Starting…':'Run task'}</button></div></div></div>;
+}
+
+function GraphPanel() {
+  const run = useView(v => v.run), inspection = useView(v=>v.inspection);
+  const { nodes, edges } = useMemo(() => {
+    if (inspection?.graph.length) {
+      const nodes: Node[] = inspection.graph.map((item,index)=>({id:item.nodeKey,
+        position:{x:30+(index%3)*220,y:40+Math.floor(index/3)*130},
+        data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}`},className:`graph-node ${item.state.toLowerCase()}`}));
+      const edges: Edge[] = inspection.graph.flatMap(item => (JSON.parse(item.dependenciesJson) as string[]).map(dep=>({
+        id:`${dep}-${item.nodeKey}`,source:dep,target:item.nodeKey })));
+      return { nodes, edges };
+    }
+    const tasks = run?.tasks ?? [];
+    const nodes: Node[] = tasks.map((task, index) => ({ id: task.id, position: { x: 30 + (index%3)*220, y: 40+Math.floor(index/3)*130 },
+      data: { label: `${task.phase} · ${task.state}` }, className: `graph-node ${task.state.toLowerCase()}` }));
+    const edges: Edge[] = tasks.filter(t=>t.parentId).map(t=>({ id:`${t.parentId}-${t.id}`, source:t.parentId!, target:t.id }));
+    return { nodes, edges };
+  }, [run,inspection]);
+  return <div className="panel graph">{nodes.length ? <ReactFlow nodes={nodes} edges={edges} fitView nodesDraggable={false} nodesConnectable={false}>
+    <Background color="#223347" gap={20}/><Controls/></ReactFlow> : <div className="empty">Select a run to view its execution graph.</div>}</div>;
+}
+
+function EventPanel() {
+  const events = useView(v => v.events), runId = useView(v => v.runId);
+  const [filter, setFilter] = useState('');
+  const rows = useMemo(() => events.filter(e => (!runId || e.runId===runId) &&
+    (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))), [events,runId,filter]);
+  const parent = useRef<HTMLDivElement>(null);
+  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => 32,
+    overscan: 10 });
+  return <div className="panel events"><div className="filter"><input aria-label="Filter events" placeholder="Filter events" value={filter}
+    onChange={e=>setFilter(e.target.value)}/><span>{rows.length} recent</span></div><div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
+      {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <div key={event.id} className="event-row" style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
+        title={JSON.stringify(event.payload,null,2)}><code>{event.sequence}</code><time>{time(event.at)}</time><span>{event.type}</span><small>{event.source}</small></div>; })}
+    </div></div></div>;
+}
+
+function InspectorPanel() {
+  const run = useView(v=>v.run), events=useView(v=>v.events);
+  const selected = events.filter(e=>e.runId===run?.id);
+  return <div className="panel pad"><h2>Inspector</h2>{run ? <><div className="metric"><span>RUN</span><code>{run.id}</code></div>
+    <div className="metric"><span>STATE</span><b>{run.state}</b></div><div className="metric"><span>EVENTS IN CACHE</span><b>{selected.length}</b></div>
+    <div className="section-label">TASKS</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
+      <span>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
+      {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}</>:
+    <div className="empty">Select a run to inspect its tasks and evidence.</div>}</div>;
+}
+
+function AgentPanel() {
+  const inspection = useView(v=>v.inspection);
+  return <div className="panel pad"><h2>Agents</h2>{inspection?.invocations.length ? inspection.invocations.map(item=><div className="detail stack" key={item.id}>
+    <div><strong>{item.role}</strong> <b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>
+    <small>Task {short(item.taskId)} · Session {short(item.sessionId)} · {time(item.startedAt)}</small></div>) :
+    <div className="empty">No recorded agent invocations for this run.</div>}</div>;
+}
+
+function ResourcePanel() {
+  const inspection=useView(v=>v.inspection);
+  const quota=inspection?.resources.map(row=>({at:row.at,sample:JSON.parse(row.sampleJson)})).find(row=>row.sample.kind==='account_quota');
+  const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
+  return <div className="panel pad"><h2>Resources & adversarial monitor</h2>
+    <div className="metric"><span>ACCOUNT QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
+    {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
+      <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
+    <div className="metric"><span>ENERGY DELTAS</span><b>{energy ?? 'unknown'}</b></div>
+    <div className="section-label">RECENT ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
+      <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
+    {!inspection && <div className="empty">Select a run to inspect measured resources.</div>}</div>;
+}
+
+function MemoryPanel() {
+  const artifacts=useView(v=>v.artifacts);
+  return <div className="panel pad"><h2>Artifact memory</h2>{artifacts.length ? artifacts.map(item=><div className="detail stack" key={item.id}>
+    <div><strong>{item.title}</strong> <b className="state">v{item.version} · {item.status}</b></div>
+    <small>{item.kind} · {item.originKind} · {item.visibility} · {item.usageCount} uses</small>
+    <small>{item.summary}</small></div>) : <div className="empty">No artifacts published for this project.</div>}</div>;
+}
+
+function TestingPanel() {
+  const inspection=useView(v=>v.inspection);
+  return <div className="panel pad"><h2>Tests & findings</h2><div className="metric"><span>RECORDED TEST EVIDENCE</span><b>{inspection?.tests.length ?? '—'}</b></div>
+    <div className="metric"><span>OPEN FINDINGS</span><b>{inspection?.findings.filter(item=>item.status==='open').length ?? '—'}</b></div>
+    <div className="section-label">TEST RESULTS</div>{inspection?.tests.map(item=><div className="detail" key={item.id}>
+      <code>{short(item.taskId)}</code><span>{item.outcome}</span><small title={item.evidenceJson}>Evidence</small></div>)}
+    <div className="section-label">FINDINGS</div>{inspection?.findings.map(item=><div className="detail" key={item.id}>
+      <code>{short(item.id)}</code><span>{item.status}</span><small title={item.evidenceJson}>Evidence</small></div>)}
+    {!inspection && <div className="empty">Select a run to inspect test evidence.</div>}</div>;
+}
+
+function ControlsPanel() {
+  const inspection=useView(v=>v.inspection), runId=useView(v=>v.runId), set=useView(v=>v.set);
+  const [answers,setAnswers]=useState<Record<string,string>>({});
+  const answer=async (id:string) => { try { await request(`/api/human-requests/${encodeURIComponent(id)}/answer`,{
+    method:'POST',body:JSON.stringify({answer:answers[id]})}); if(runId) await loadInspection(runId); }
+    catch(error){set({error:String(error)});} };
+  return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Resume an eligible paused run from the CLI.</p>
+    {inspection?.humanRequests.length ? inspection.humanRequests.map(item=><div className="detail stack" key={item.id}>
+      <div><b className={`state ${item.status}`}>{item.status}</b> <code>{short(item.taskId)}</code></div><p>{item.question}</p>
+      {item.status==='pending' ? <div className="inline"><input aria-label={`Answer ${short(item.id)}`} value={answers[item.id]??''}
+        onChange={e=>setAnswers({...answers,[item.id]:e.target.value})}/><button disabled={!answers[item.id]?.trim()} onClick={()=>void answer(item.id)}>Answer</button></div>
+      : <small>Answer: {item.answer}</small>}</div>) : <div className="empty">No pending questions for this run.</div>}</div>;
+}
+
+const panels = { projects: ProjectPanel, conversation: ConversationPanel, graph: GraphPanel,
+  events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
+  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel };
+const labels: Record<keyof typeof panels,string> = { projects:'Projects & runs', conversation:'Conversation', graph:'Execution graph',
+  events:'Event stream', inspector:'Inspector', agents:'Agents', resources:'Resources',
+  memory:'Memory', testing:'Tests', controls:'Controls' };
+const layoutKey = 'personal-harness-layout-v1';
+export function App() {
+  useConnection();
+  const [api, setApi] = useState<DockviewApi | null>(null);
+  const [visible, setVisible] = useState<string[]>([]);
+  const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
+  const error=useView(v=>v.error), set=useView(v=>v.set);
+  const onReady = (event: DockviewReadyEvent) => {
+    const dock = event.api; setApi(dock);
+    try { const saved=JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
+      if (saved?.version===1) dock.fromJSON(saved.layout); else throw new Error('no saved layout'); }
+    catch { dock.addPanel({id:'projects',component:'projects',title:labels.projects});
+      dock.addPanel({id:'conversation',component:'conversation',title:labels.conversation,position:{referencePanel:'projects',direction:'right'}});
+      dock.addPanel({id:'graph',component:'graph',title:labels.graph,position:{referencePanel:'conversation',direction:'right'}});
+      dock.addPanel({id:'events',component:'events',title:labels.events,position:{referencePanel:'conversation',direction:'below'}});
+      dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,position:{referencePanel:'graph',direction:'below'}}); }
+    setVisible(dock.panels.map(p=>p.id));
+    dock.onDidLayoutChange(() => { localStorage.setItem(layoutKey,JSON.stringify({version:1,layout:dock.toJSON()}));
+      setVisible(dock.panels.map(p=>p.id)); });
+  };
+  const toggle = (id: keyof typeof panels) => { if (!api) return;
+    const panel=api.getPanel(id); if (panel) panel.api.close(); else api.addPanel({id,component:id,title:labels[id]}); };
+  const reset = () => { localStorage.removeItem(layoutKey); location.reload(); };
+  return <div className="app"><header className="topbar"><div className="brand"><span className="mark">◇</span><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
+    <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
+    <button className="subtle" onClick={reset}>Reset layout</button></header>
+    <nav className="toolbar"><span className="section-label">PANELS</span>{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
+      className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
+    {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
+    <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main>
+    <footer><span>Local supervisor · factual event stream</span><span>Panel layout stored on this device</span></footer></div>;
+}
