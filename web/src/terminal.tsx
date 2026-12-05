@@ -6,6 +6,7 @@ import type { ApiRun as Run, ApiConversation as Conversation, ApiEvent as Event,
   ApiInspection as Inspection } from '../../src/shared-api.ts';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
+const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
 
 type Project = { id: string; repoPath: string; createdAt: string };
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
@@ -536,6 +537,7 @@ export function App() {
     <button className="subtle" disabled={!activePanelId} onClick={maximize}>{maximized?'Restore panel':'Maximize panel'}</button>
     <button className="subtle" onClick={switchLayout}>{compact?'Workstation':'Compact'}</button>
     <button className="subtle" onClick={reset}>Reset layout</button></header>
+    {new URLSearchParams(location.search).get('bench')==='1' && <Suspense fallback={null}><UiDiagnostics/></Suspense>}
     <nav className="toolbar"><span className="section-label">PANELS</span>{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
       className={visible.includes(id)?'selected':''} onClick={()=>toggle(id)}>{labels[id]}</button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
