@@ -252,11 +252,43 @@ function ResourcePanel() {
 }
 
 function MemoryPanel() {
-  const artifacts=useView(v=>v.artifacts);
-  return <div className="panel pad"><h2>Artifact memory</h2>{artifacts.length ? artifacts.map(item=><div className="detail stack" key={item.id}>
-    <div><strong>{item.title}</strong> <b className="state">v{item.version} · {item.status}</b></div>
-    <small>{item.kind} · {item.originKind} · {item.visibility} · {item.usageCount} uses</small>
-    <small>{item.summary}</small></div>) : <div className="empty">No artifacts published for this project.</div>}</div>;
+  const projectId=useView(v=>v.projectId),set=useView(v=>v.set);
+  const [query,setQuery]=useState(''),[tab,setTab]=useState<'artifacts'|'experience'|'playbook'|'maintenance'>('artifacts');
+  const [data,setData]=useState<null|{artifacts:Array<Artifact&{originSource:string;dependenciesJson:string}>;
+    experience:Array<{id:string;version:number;namespace:string;summary:string;status:string}>;
+    playbook:Array<{id:string;version:number;namespace:string;title:string;strategy:string;status:string;uses:number}>;
+    maintenance:Array<{id:string;namespace:string;status:string;createdAt:string}>}>(null);
+  const [versions,setVersions]=useState<null|{title:string;versions:Array<{version:number;summary:string;status:string;
+    originKind:string;originSource:string;dependenciesJson:string}>}>(null);
+  useEffect(()=>{setData(null);setVersions(null);if(!projectId)return;let cancelled=false;const timer=window.setTimeout(()=>{
+    void request<typeof data>(`/api/projects/${encodeURIComponent(projectId)}/memory?query=${encodeURIComponent(query)}`)
+      .then(value=>{if(!cancelled)setData(value);}).catch(error=>{if(!cancelled)set({error:String(error)});});
+  },200);return()=>{cancelled=true;clearTimeout(timer);};},[projectId,query,set]);
+  const inspect=async(id:string)=>{if(!projectId)return;try{setVersions(await request(
+    `/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(id)}/versions`));}
+    catch(error){set({error:String(error)});}};
+  return <div className="panel pad"><h2>Artifact memory</h2><input className="wide" aria-label="Search memory" placeholder="Search title, summary or strategy"
+    value={query} onChange={e=>setQuery(e.target.value)}/><div className="tabs">
+    {(['artifacts','experience','playbook','maintenance'] as const).map(kind=><button key={kind} className={tab===kind?'selected':''}
+      onClick={()=>{setTab(kind);setVersions(null);}}>{kind}</button>)}</div>
+    {tab==='artifacts' && (data?.artifacts.length ? data.artifacts.map(item=><button className="row" key={item.id} onClick={()=>void inspect(item.id)}>
+      <span><strong>{item.title}</strong> <b className="state">v{item.version} · {item.status}</b></span>
+      <small>{item.kind} · {item.originKind}/{item.originSource} · {item.visibility} · {item.usageCount} uses</small>
+      <small>{item.summary}</small></button>):<div className="empty">No matching artifacts.</div>)}
+    {tab==='experience' && (data?.experience.length ? data.experience.map(item=><div className="detail stack" key={item.id}>
+      <div><strong>Summary v{item.version}</strong><b className="state">{item.status}</b></div>
+      <small>{item.namespace} · {item.summary}</small></div>):<div className="empty">No matching experience summaries.</div>)}
+    {tab==='playbook' && (data?.playbook.length ? data.playbook.map(item=><div className="detail stack" key={item.id}>
+      <div><strong>{item.title}</strong><b className="state">v{item.version} · {item.status}</b></div>
+      <small>{item.namespace} · {item.uses} uses</small><small>{item.strategy}</small></div>):
+      <div className="empty">No matching playbook entries.</div>)}
+    {tab==='maintenance' && (data?.maintenance.length ? data.maintenance.map(item=><div className="detail stack" key={item.id}>
+      <div><strong>{item.namespace}</strong><b className="state">{item.status}</b></div><small>{time(item.createdAt)} · {short(item.id)}</small></div>):
+      <div className="empty">No maintenance batches.</div>)}
+    {versions && <div className="versions"><h2>{versions.title} · versions</h2>{versions.versions.map(item=><div className="detail stack" key={item.version}>
+      <div><b>v{item.version}</b><span>{item.status}</span></div><small>{item.originKind}/{item.originSource} · {item.summary}</small>
+      <small>Dependencies: {item.dependenciesJson}</small></div>)}</div>}
+  </div>;
 }
 
 function TestingPanel() {

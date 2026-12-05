@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildServer } from '../src/server.ts';
+import { MemoryService } from '../src/memory.ts';
 
 test('loopback API authenticates, starts a mock run, and pages durable events', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-server-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -42,6 +43,17 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
+    const artifact=new MemoryService(store).publish(projectId,{title:'Fixture policy',kind:'reference',
+      content:'owner policy',summary:'Review the fixture',origin:{kind:'user',source:'owner'}});
+    const memory=(await app.inject({method:'GET',url:`/api/projects/${projectId}/memory?query=Fixture`,headers})).json();
+    assert.equal(memory.artifacts.length,1);
+    assert.equal(memory.artifacts[0].id,artifact.id);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/memory?query=%25`,headers}))
+      .json().artifacts.length,0);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/memory?query=_`,headers}))
+      .json().artifacts.length,0);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/artifacts/${artifact.id}/versions`,headers}))
+      .json().versions[0].version,1);
     await app.ready();
     await assert.rejects(app.injectWS(`/api/events/stream?projectId=${projectId}`, {
       headers: { host: headers.host, origin: 'http://evil.example', authorization: headers.authorization }
@@ -123,7 +135,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     const inspection = await app.inject({ method: 'GET', url: `/api/runs/${runId}/inspection`, headers });
     assert.equal(inspection.json().tasks.length, 1);
     assert.equal(inspection.json().invocations[0].status, 'completed');
-    assert.deepEqual((await app.inject({ method: 'GET', url: `/api/projects/${projectId}/artifacts`, headers })).json(), []);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/projects/${projectId}/artifacts`, headers })).json().length,1);
     assert.equal((await app.inject({ method: 'GET', url: `/api/runs/${runId}/diff`, headers })).statusCode, 404);
     const candidate = store.createRun(projectId, 'Edit fixture', 'candidate');
     const workspace = join(root, 'data', 'candidate-worktree');

@@ -298,6 +298,47 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       WHERE a.project_id=? AND v.version=(SELECT MAX(version) FROM artifact_versions WHERE artifact_id=a.id)
       ORDER BY v.created_at DESC LIMIT 200`).all(projectId);
   });
+  app.get('/api/projects/:id/memory', async (request, reply) => {
+    const projectId = (request.params as any).id, raw = (request.query as any)?.query ?? '';
+    try { store.projectPath(projectId); }
+    catch { return reply.code(404).send({ error: 'unknown project' }); }
+    if (typeof raw !== 'string' || raw.length > 200) return reply.code(400).send({ error: 'invalid query' });
+    const pattern = `%${raw.replace(/[\\%_]/g, (char:string)=>`\\${char}`)}%`;
+    return {
+      artifacts: store.db.prepare(`SELECT a.id,a.title,a.kind,v.version,v.status,v.summary,
+        m.origin_kind AS originKind,m.origin_source AS originSource,m.dependencies_json AS dependenciesJson,
+        m.visibility,m.usage_count AS usageCount FROM artifacts a JOIN artifact_versions v ON v.artifact_id=a.id
+        JOIN artifact_metadata m ON m.artifact_id=v.artifact_id AND m.version=v.version
+        WHERE a.project_id=? AND v.version=(SELECT MAX(version) FROM artifact_versions WHERE artifact_id=a.id)
+        AND (a.title LIKE ? ESCAPE '\\' OR v.summary LIKE ? ESCAPE '\\') ORDER BY v.created_at DESC LIMIT 50`)
+        .all(projectId,pattern,pattern),
+      experience: store.db.prepare(`SELECT e.id,e.version,e.namespace,e.summary,e.source_ids_json AS sourceIdsJson,
+        e.status,e.created_at AS createdAt FROM experience_summaries e WHERE e.project_id=?
+        AND e.version=(SELECT MAX(version) FROM experience_summaries WHERE id=e.id)
+        AND e.summary LIKE ? ESCAPE '\\' ORDER BY e.created_at DESC LIMIT 50`).all(projectId,pattern),
+      playbook: store.db.prepare(`SELECT p.id,p.version,p.namespace,p.title,p.applicability,p.invariant,p.strategy,
+        p.prerequisites,p.status,p.uses,p.evidence_json AS evidenceJson FROM playbook_entries p
+        WHERE p.project_id=? AND p.version=(SELECT MAX(version) FROM playbook_entries WHERE id=p.id)
+        AND (p.title LIKE ? ESCAPE '\\' OR p.strategy LIKE ? ESCAPE '\\')
+        ORDER BY p.created_at DESC LIMIT 50`).all(projectId,pattern,pattern),
+      maintenance: store.db.prepare(`SELECT id,namespace,status,created_at AS createdAt,completed_at AS completedAt
+        FROM maintenance_batches WHERE project_id=?
+        AND (namespace LIKE ? ESCAPE '\\' OR status LIKE ? ESCAPE '\\')
+        ORDER BY created_at DESC LIMIT 50`).all(projectId,pattern,pattern)
+    };
+  });
+  app.get('/api/projects/:id/artifacts/:artifactId/versions', async (request, reply) => {
+    const { id:projectId, artifactId } = request.params as any;
+    const artifact = store.db.prepare('SELECT id,title,kind FROM artifacts WHERE id=? AND project_id=?')
+      .get(artifactId,projectId) as any;
+    if (!artifact) return reply.code(404).send({ error: 'unknown artifact' });
+    const versions = store.db.prepare(`SELECT v.version,v.summary,v.status,v.created_at AS createdAt,
+      m.origin_kind AS originKind,m.origin_source AS originSource,m.dependencies_json AS dependenciesJson,
+      m.visibility FROM artifact_versions v JOIN artifact_metadata m
+      ON m.artifact_id=v.artifact_id AND m.version=v.version WHERE v.artifact_id=? ORDER BY v.version DESC LIMIT 100`)
+      .all(artifactId);
+    return { ...artifact, versions };
+  });
   app.get('/api/events', async (request, reply) => {
     const q = request.query as any;
     try {
