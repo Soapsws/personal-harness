@@ -2,14 +2,12 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { UserInterruptionError } from './core.ts';
+export { UserInterruptionError } from './core.ts';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Rpc = { id?: number; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
-
-export class UserInterruptionError extends Error {
-  constructor() { super('turn interrupted by user'); }
-}
 
 export class AppServer {
   private proc: ChildProcessWithoutNullStreams;

@@ -410,7 +410,7 @@ function ControlsPanel() {
     `/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({key:crypto.randomUUID()})});
     set({runId:result.runId});await loadRuns(run.projectId);}catch(error){set({error:String(error)});}};
   const canCancel=!!run && ['CREATED','ROUTING','READY','AWAITING_USER'].includes(run.tasks[0]?.state);
-  const canInterrupt=!!run && ['mode1','mode2','mode3'].includes(run.tasks[0]?.phase) &&
+  const canInterrupt=!!run && ['mode1','mode2','mode3','mode4'].includes(run.tasks[0]?.phase) &&
     ['ROUTING','READY','RUNNING','VERIFYING'].includes(run.tasks[0]?.state);
   const interrupt=async()=>{if(!runId||!window.confirm(`Interrupt active run ${short(runId)}? Its isolated workspace will be retained for inspection.`))return;
     try{await request(`/api/runs/${encodeURIComponent(runId)}/interrupt`,{method:'POST'});await loadRun(runId);}

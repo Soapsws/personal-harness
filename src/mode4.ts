@@ -7,13 +7,14 @@ import { Store } from './store.ts';
 import { ResourceAdmissionError, ResourceService, validateResourceAdvice,
   type QuotaSample, type ResourceAdvice } from './resources.ts';
 import { contextPackage } from './context-broker.ts';
+import { UserInterruptionError } from './spike.ts';
 
 export type Mode4Node = { key: string; request: string; scope: string; kind: 'work' | 'integration' | 'sweep';
   dependencies: string[]; required: boolean; sweepFor?: string };
 export type Mode4Plan = { nodes: Mode4Node[] };
 export type SweepRequest = { reason: string; uncertainty: string; request: string; scope: string };
 export type RepairRequest = { reason: string; request: string; scope: string };
-export type LeafResult = { runId: string; state: 'SATISFIED' | 'FAILED' | 'AWAITING_USER';
+export type LeafResult = { runId: string; state: 'SATISFIED' | 'FAILED' | 'AWAITING_USER' | 'INTERRUPTED';
   commit: string | null; sweepRequest?: SweepRequest; repairRequest?: RepairRequest; reused?: boolean };
 export interface Mode4ContextBackend {
   classify(input: ContextInput): Promise<unknown>;
@@ -31,6 +32,7 @@ export interface Mode4ContextBackend {
 export interface Mode4LeafExecutor {
   execute(input: { projectId: string; request: string; key: string; mode: 1 | 2 | 3;
     baseCommit: string; decision: RoutingDecision; minimumMode?: Mode }): Promise<LeafResult>;
+  interruptActiveTurns?(): Promise<void>;
 }
 
 function git(path: string, ...args: string[]) {
@@ -100,6 +102,7 @@ export class Mode4Controller {
       this.backend.readQuota?.bind(this.backend));
     try { return await this.backend.classify(input); }
     catch (error) {
+      if (error instanceof UserInterruptionError) throw error;
       // Classification has read-only side effects. A single fresh attempt is safe
       // when a transient App Server turn stalls before any task mode is frozen.
       this.store.appendEvent(this.store.registerProject(input.projectPath), null, null,
@@ -379,6 +382,11 @@ export class Mode4Controller {
       return { runId, state: 'SATISFIED', commit: final.commit };
     } catch (error) {
       const state = this.store.task(taskId).state;
+      if (error instanceof UserInterruptionError) {
+        if (['CREATED','ROUTING','READY','RUNNING','VERIFYING'].includes(state))
+          this.store.transition(taskId,state,'INTERRUPTED','user_interrupted');
+        return {runId,state:'INTERRUPTED',commit:null};
+      }
       if (error instanceof ResourceAdmissionError && ['ROUTING','READY','RUNNING','VERIFYING'].includes(state)) {
         this.store.requestUser(taskId, `Mode 4 resource admission paused: ${error.message}`);
         this.store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');

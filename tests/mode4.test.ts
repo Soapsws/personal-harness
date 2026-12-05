@@ -10,6 +10,7 @@ import { WorkspaceManager } from '../src/workspace.ts';
 import { Mode4Controller, validateMode4Plan, type Mode4ContextBackend, type Mode4LeafExecutor,
   type Mode4Plan } from '../src/mode4.ts';
 import type { RoutingDecision } from '../src/router.ts';
+import { UserInterruptionError } from '../src/spike.ts';
 
 function fixture(overrides: Record<string, unknown> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-m6-'));
@@ -95,6 +96,45 @@ test('Mode 4 rejects cycles, duplicate work, and missing integration dependency'
   assert.throws(() => validateMode4Plan({ nodes: [work('a', 'A'), work('a', 'B')] }, 'parent', 5), /duplicate/);
   assert.throws(() => validateMode4Plan({ nodes: [work('a', 'A'), work('b', 'B'), integration('a')] }, 'parent', 5), /all work/);
   assert.throws(() => validateMode4Plan({ nodes: [work('a', 'parent')] }, 'parent', 5), /repeats parent/);
+});
+
+test('Mode 4 interruption waits for parallel children and retains their interrupted evidence', async () => {
+  const f=fixture(),store=new Store(f.config),context=new Context();
+  context.plans.set('Compose app',{nodes:[work('a','Build A'),work('b','Build B'),integration('a','b')]});
+  let startedResolve:()=>void=()=>{};
+  const started=new Promise<void>(resolve=>{startedResolve=resolve;});
+  class StoppableLeaves implements Mode4LeafExecutor {
+    count=0;releases:Array<()=>void>=[];
+    async execute(input:Parameters<Mode4LeafExecutor['execute']>[0]) {
+      const created=store.createRun(input.projectId,input.request,input.key,'mock_leaf');
+      store.transition(created.taskId,'CREATED','READY');
+      store.transition(created.taskId,'READY','RUNNING','started');
+      this.count++;if(this.count===2)startedResolve();
+      await new Promise<void>(resolve=>this.releases.push(resolve));
+      store.transition(created.taskId,'RUNNING','INTERRUPTED','user_interrupted');
+      return {runId:created.runId,state:'INTERRUPTED' as const,commit:null};
+    }
+    async interruptActiveTurns(){for(const release of this.releases)release();}
+  }
+  const leaves=new StoppableLeaves();
+  const backend=Object.assign(context,{stopping:false,async readQuota(){
+    if(this.stopping)throw new UserInterruptionError();
+    return {observedAt:new Date().toISOString(),source:'fixture',windows:[{id:'short',usedPercent:0,
+      resetsAt:null,durationMins:60}]};
+  }});
+  try{
+    const projectId=store.registerProject(f.repo);
+    const pending=new Mode4Controller(store,backend,leaves).run(projectId,'Compose app','interrupt-parallel');
+    await started;
+    backend.stopping=true;await leaves.interruptActiveTurns();
+    const run=await pending;
+    assert.equal(run.state,'INTERRUPTED');
+    assert.equal(run.tasks[0].candidateCommit,null);
+    const nodes=store.db.prepare('SELECT state,child_run_id AS childRunId FROM mode4_nodes WHERE parent_run_id=? AND kind=?')
+      .all(run.id,'work') as Array<{state:string;childRunId:string}>;
+    assert.equal(nodes.length,2);
+    assert.ok(nodes.every(node=>node.state==='INTERRUPTED' && store.run(node.childRunId).state==='INTERRUPTED'));
+  }finally{store.close();f.cleanup();}
 });
 
 test('parallel children, shared prerequisite, and integration use accepted snapshots', async () => {

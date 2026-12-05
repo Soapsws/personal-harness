@@ -8,10 +8,18 @@ import { Store } from './store.ts';
 
 export class Mode4CodexLeaves implements Mode4LeafExecutor {
   readonly store: Store;
+  private stopping=false;
+  private readonly active=new Set<CodexModeBackend>();
   constructor(store: Store) { this.store = store; }
+  async interruptActiveTurns() {
+    this.stopping=true;
+    await Promise.allSettled([...this.active].map(backend=>backend.interruptActiveTurns()));
+  }
   async execute(input: Parameters<Mode4LeafExecutor['execute']>[0]) {
     const live = await CodexModeBackend.open();
+    this.active.add(live);
     try {
+      if(this.stopping)await live.interruptActiveTurns();
       // The parent has already classified this scoped child. Reuse that immutable decision
       // under the actual child task ID while each leaf controller applies its own gates.
       const backend = new Proxy(live, { get(target, property) {
@@ -43,6 +51,6 @@ export class Mode4CodexLeaves implements Mode4LeafExecutor {
       const report = acceptedWorker ? JSON.parse(acceptedWorker.metadata_json).report : undefined;
       return { runId: run.id, state: task.state as 'SATISFIED' | 'FAILED' | 'AWAITING_USER',
         commit: task.candidateCommit, repairRequest, sweepRequest: report?.backupSweep ?? undefined };
-    } finally { await live.close(); }
+    } finally { this.active.delete(live); await live.close(); }
   }
 }

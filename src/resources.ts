@@ -1,4 +1,5 @@
 import { Store } from './store.ts';
+import { UserInterruptionError } from './core.ts';
 
 export type QuotaWindow = { id: string; usedPercent: number; resetsAt: string | null; durationMins: number | null };
 export type QuotaSample = { observedAt: string; windows: QuotaWindow[]; source: string };
@@ -71,6 +72,7 @@ export class ResourceService {
         const sample = await readQuota();
         if (sample) this.recordQuota(runId, sample);
       } catch (error) {
+        if (error instanceof UserInterruptionError) throw error;
         this.store.appendEvent(run.projectId, runId, taskId, 'resource.sample_failed', 'engine',
           { role, error: String(error) });
       }

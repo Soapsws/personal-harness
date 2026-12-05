@@ -55,6 +55,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   const activeRuns = new Map<string, Promise<unknown>>();
   const activeDiscussions = new Map<string, DiscussionBackend>();
   const activeImplementations = new Map<string, CodexModeBackend>();
+  const activeMode4Leaves = new Map<string, Mode4CodexLeaves>();
   const interruptRequests = new Set<string>();
   let shuttingDown = false;
   const sockets = new Set<{ socket: WebSocket; projectId: string; cursor: number }>();
@@ -433,7 +434,8 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     let backend: CodexModeBackend;
     try { backend = await openImplementation(); }
     catch (error) { return reply.code(500).send({ error: String(error) }); }
-    const job = new Mode4Controller(store, backend, new Mode4CodexLeaves(store)).retryFrom(old.id, key);
+    const leaves=new Mode4CodexLeaves(store);
+    const job = new Mode4Controller(store, backend, leaves).retryFrom(old.id, key);
     void job.catch(()=>{});
     await Promise.resolve();
     const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
@@ -444,8 +446,11 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       return reply.code(500).send({ error: 'retry did not create a run' });
     }
     activeRuns.set(row.id, job);
+    activeImplementations.set(row.id,backend);
+    activeMode4Leaves.set(row.id,leaves);
     void job.catch(error => app.log.error({ error: String(error), runId: row.id }, 'Mode 4 retry failed'))
-      .finally(async () => { activeRuns.delete(row.id); await backend.close(); });
+      .finally(async () => { activeRuns.delete(row.id); activeImplementations.delete(row.id);
+        activeMode4Leaves.delete(row.id);interruptRequests.delete(row.id);await backend.close(); });
     return reply.code(202).send({ runId: row.id, active: true });
   });
   app.post('/api/runs/:id/cancel', async (request, reply) => {
@@ -471,6 +476,9 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       store.appendEvent(run.projectId,run.id,run.tasks[0].id,'run.interrupt_requested','human',{});
       void backend.interruptActiveTurns().catch(error =>
         app.log.error({error:String(error),runId:run.id},'turn interruption request failed'));
+      const leaves=activeMode4Leaves.get(run.id);
+      if(leaves)void leaves.interruptActiveTurns().catch(error=>
+        app.log.error({error:String(error),runId:run.id},'child interruption request failed'));
     }
     return reply.code(202).send({runId:run.id,interruptRequested:true});
   });
@@ -499,22 +507,25 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     let backend: CodexModeBackend | undefined;
     try {
       if (input.mode !== 'mock') backend = await openImplementation();
+      const leaves=input.mode===4?new Mode4CodexLeaves(store):undefined;
       const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
         : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
         : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
-        : new Mode4Controller(store, backend!, new Mode4CodexLeaves(store)).run(input.projectId, input.request, input.key, 4);
+        : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key, 4);
       const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
         .get(input.projectId, input.key) as { id: string } | undefined;
       if (row && input.conversationId)
         new ConversationService(store).append(input.conversationId, `task_${row.id}`, 'user', input.request, row.id);
       active.set(operation, job);
       if (row) activeRuns.set(row.id, job);
-      if (row && backend && [1,2,3].includes(input.mode as number)) activeImplementations.set(row.id,backend);
+      if (row && backend) activeImplementations.set(row.id,backend);
+      if (row && leaves) activeMode4Leaves.set(row.id,leaves);
       void job.catch(error => {
         app.log.error({ error: String(error), operation }, 'run failed');
       }).finally(async () => { active.delete(operation); if (row) {activeRuns.delete(row.id);
-        activeImplementations.delete(row.id);interruptRequests.delete(row.id);} await backend?.close(); });
+        activeImplementations.delete(row.id);activeMode4Leaves.delete(row.id);
+        interruptRequests.delete(row.id);} await backend?.close(); });
       return reply.code(202).send({ runId: row?.id ?? null, active: true });
     } catch (error) {
       await backend?.close();

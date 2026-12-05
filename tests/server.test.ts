@@ -148,6 +148,18 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal(store.run(liveTask.runId).tasks[0].reasonCode,'user_interrupted');
+    const composed=(await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Compose this fixture task',key:'interrupt-mode4',mode:4}})).json();
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('Mode 4 classifier did not start')),3000);
+      const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${composed.runId}/interrupt`,headers})).statusCode,202);
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('Mode 4 did not interrupt')),3000);
+      const check=setInterval(()=>{if(store.run(composed.runId).state==='INTERRUPTED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
     const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
     const received = new Promise<any>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('no streamed event')), 3000);
