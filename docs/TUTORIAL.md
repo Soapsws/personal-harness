@@ -1,91 +1,235 @@
-# Personal Harness: user tutorial
+# Personal Harness: a hands-on guide
 
-## What this application is
+This guide is for **using the application**, from a first mock run to reading a complex run and deciding whether to apply its code. You do not need a terminal to follow the exercises. The exercises use **Mock**, which makes no model call and changes no repository files. Live Codex runs are described so you can understand the controls; you have asked us not to start more live runs yet.
 
-Personal Harness is a local supervisor for Codex coding runs. You give it a Git repository and a task. It starts Codex roles, records what they do, and checks the result according to the mode you chose. Its own app launches a local service and opens the control screen in your browser. The browser is the interface; closing its tab does not stop a run.
+## 1. The system in one picture
 
-It is **not currently connected to Codex Desktop**. It cannot read this Desktop chat, use Desktop's connected apps, or add controls to Desktop. An optional MCP bridge has been built and tested locally, but it has not been installed in Desktop. The application works independently through the local Codex App Server and your signed-in Codex account.
+Think of Personal Harness as a supervisor around Codex:
 
-### Information it can use
+```text
+Your request + selected Git repository
+                 │
+                 ▼
+       Personal Harness supervisor
+       ├─ selects and records a workflow
+       ├─ gives Codex roles isolated work
+       ├─ records events and evidence
+       └─ decides whether its gates passed
+                 │
+                 ▼
+       Candidate commit in a separate worktree
+                 │
+         Your review and apply decision
+                 │
+                 ▼
+       Original repository, if you confirm
+```
 
-| Source | What the harness uses |
-| --- | --- |
-| Registered Git repository | Files and Git history needed for the task. Coding happens in a separate harness-owned worktree. |
-| Your task request | Instructions and acceptance criteria for the selected run. |
-| Codex account | Live model turns through the local App Server, plus quota samples when the account reports them. Missing quota data appears as unknown. |
-| Harness records | Past runs, events, reviews, tests, findings, artifacts, experience summaries, and adversarial playbook entries stored by this local supervisor. Some memory retrieval features are optional and off by default. |
+The macOS app starts the supervisor on your computer and opens its control screen in a browser. The browser does not *do* the coding; the local supervisor continues to run when the browser tab closes. **Stop and Quit** in the small native app window stops the supervisor.
 
-It does not automatically import your Codex Desktop chats, arbitrary files outside the registered work context, or external app data. It does not push code to GitHub.
+This is a working local application that uses the signed-in Codex account through the local Codex App Server for live work. It is **not currently connected to Codex Desktop**: it cannot see this Desktop chat or Desktop's connected apps. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
 
-## Start with a mock run
+### What it can access
 
-This walkthrough uses no model and makes no code changes.
-
-1. Open **Personal Harness.app** from your personal Applications folder. Its small native window starts the local service and opens the terminal in your default browser. If needed, click **Open Terminal** in that window.
-2. Wait for **Connected** at the top of the browser page. This means the browser receives the service's event stream; it does not mean a task is running or that Codex Desktop is connected.
-3. In **Projects**, enter the absolute path to the top level of a Git repository and click **Add**. Select the project in the list. The repository must be clean before a coding run; a mock run is useful for learning the screen.
-4. Under **Conversations**, click **New**, or select an existing conversation. A conversation groups requests and replies. Selecting one also selects its latest linked run when present.
-5. In **Conversation**, type a short request, leave the mode selector on **Mock**, and click **Run task**. The request is recorded as a run. Mock mode simulates completion; it does not implement your request.
-6. Select the new entry under **Runs**. Look at **Graph**, **Events**, and **Inspector**. A mock run may say `SATISFIED` and show a task, agent, and events; that is proof that the local workflow completed, not proof that coding was done. **Diff** should have no candidate code change.
-
-The owner has deferred further live model runs. The remaining live controls are documented below for when live use resumes; **Ask (live)** also consumes model usage even when the mode selector says Mock.
-
-## Run a coding task when live use resumes
-
-1. Select a clean registered repository and write a concrete request in **Conversation**. State the desired change and how it should be checked.
-2. Choose a mode before clicking **Run task**. The selector is explicit: the interface does not automatically choose a mode for you.
-3. Watch **Runs** for the current state. **Events** shows the detailed record. **Graph**, **Agents**, **Tests**, **Resources**, and **Inspector** show different views of the same run.
-4. If the run pauses, open **Controls**, read the question, enter an answer, and click **Answer**. **Resume run** appears only at a supported safe resume point. A Mode 4 run may offer **Start Mode 4 recovery attempt** instead; this creates a linked new attempt.
-5. When a run is `SATISFIED`, inspect **Diff** and any findings or test results. In **Controls**, **Review and apply** previews the candidate and asks for confirmation before fast-forwarding the original checkout. It works only when the checkout is clean, the candidate is available, and its commit descends from the checkout's current commit. Applying does not push to a remote.
-
-### Modes
-
-| Selector | Workflow | Use it for |
+| Source | How it is used | Boundary to remember |
 | --- | --- | --- |
-| **Mock** | Records a simulated run without a model or code edit. | Learning the controls and checking the local service. |
-| **Mode 1 · direct** | One worker implements and checks its own work. | Small, straightforward changes. |
-| **Mode 2 · review** | A worker implements; a separate reviewer checks the exact candidate and can require repair. | Changes that benefit from independent review. |
-| **Mode 3 · adversarial** | Adds exploration, checkpoints, code-aware reviews, and tests authored against a sealed baseline by an isolated tester. | Risky changes that warrant adversarial tests. Currently requires macOS isolation support. |
-| **Mode 4 · composition** | Breaks a larger request into a dependency graph of separately routed child runs, then checks integration independently. | Broad work with distinct dependent parts. |
+| Your registered Git repository | Supplies files and history for a task; the supervisor creates a separate Git worktree for each run. | It does not register or search every repository on your computer automatically. |
+| Your request and conversation | Supplies the instructions for a run or a read-only Ask turn. | A conversation groups requests; it does not import this Codex Desktop chat. |
+| Your signed-in Codex account | Supplies live model turns and quota samples when reported. | Mock needs no model. Missing quota telemetry is shown as unknown. |
+| The harness's local records | Supplies prior run events, candidate evidence, artifacts, and optional memory for permitted roles. | Memory is scoped and filtered; several retrieval features are off by default. |
 
-The mode changes the workflow and model use, not just the color of the run. Live runs consume account quota. A `SATISFIED` result means the selected workflow's acceptance gates passed; it is not a guarantee that the software is correct.
+It does not read Desktop's connected services by virtue of being on the same computer. It also does not push an accepted candidate to GitHub.
 
-## Screen controls
+### The five objects you will encounter
 
-The top row shows the selected project, **Connected** or **Offline**, **Maximize**, **Compact** or **Grid**, and **Reset**. **Maximize** expands the focused panel; **Restore** returns to the grid. **Compact** switches to a tabbed layout. **Reset** restores the default panel arrangement for the current screen width. The app saves panel placement on this device.
+| Object | Meaning | Where you see it |
+| --- | --- | --- |
+| **Project** | A registered Git repository. It determines the source files available for a run. | Projects list and top bar |
+| **Conversation** | A group of requests and read-only discussion messages for a project. | Conversations list and Conversation panel |
+| **Run** | One attempt to carry out a request. It has a state, mode, events, and possibly a candidate. | Runs list, Graph, Inspector |
+| **Task** | A unit of work inside a run. Mode 4 can create several dependent tasks and child runs. | Graph, Inspector, Events |
+| **Candidate** | A Git commit produced in an isolated worktree. It is separate from your original checkout until you apply it. | Inspector, Graph, Diff, Controls |
 
-The second row opens, focuses, or closes panels. Click a panel name to focus it; clicking the focused name closes it. You can drag panel tabs and dividers to rearrange the workspace. Closing a panel does not cancel a task.
+An **agent** in the interface is a recorded Codex role invocation, such as a worker or reviewer. An **event** is a timestamped fact the supervisor recorded. **Evidence** means tests, reviews, findings, checkpoints, and other records used to support a decision. None of these terms implies that a mock run wrote code.
 
-| Panel | What you can do there |
-| --- | --- |
-| **Projects** | Register a repository path; select a project, conversation, or run; start a new conversation. |
-| **Conversation** | Read stored messages, write a request, select a mode, start a task, or use **Ask (live)** for a read-only Codex discussion. A paused discussion can show its question and **Resume discussion** control. |
-| **Graph** | See a run's tasks and dependencies. Click a node for its scope, state, mode, dependencies, and candidate commit. Mode 4 nodes can open child runs; a child can return to its parent. Use the graph's zoom and fit controls. |
-| **Events** | Read the event log for the selected run. Search event type, source, and payload text; filter by task, source, or type; click an event for its recorded payload. **Older** loads another page. Filters apply to the records currently loaded in the browser. |
-| **Inspector** | Read the selected run's state, mode, counts, latest event, tasks, checkpoints, handoffs, and recorded agent evidence. Select an agent in **Agents** to show its details here. |
-| **Agents** | Select a recorded role invocation to inspect its task, session, status, timing, checkpoints, and handoffs. This is an evidence view, not a full public model transcript. |
-| **Resources** | Read reported quota samples and their trend, plus Mode 3 energy changes. `unknown` means the supervisor has no usable sample. |
-| **Memory** | Search local artifacts, experience summaries, playbook entries, and maintenance batches. Click an artifact, then a version, to read its stored content and hash. Empty lists are normal before that kind of record exists. |
-| **Tests** | Read recorded test outcomes and review findings for the selected run. A zero count means none were recorded; Mock and Mode 1 do not require the Mode 3 test suite. |
-| **Controls** | Answer pending questions, resume or recover where supported, interrupt active work, cancel idle or paused work, record a proposed scope change, draft a linked follow-up, and review/apply an accepted candidate. Buttons appear only when valid for the selected run. |
-| **Diff** | Read the candidate commit and its recorded patch when a candidate exists. A missing diff is expected for Mock or a run without a candidate. |
+## 2. Learn the interface with one mock run
 
-## Common states and decisions
+### Before you begin
 
-- **Connected / Offline:** browser event-stream connection. If Offline persists, use **Open Terminal** from the launcher or restart the app.
-- **RUNNING / VERIFYING:** the selected run is still working or checking its result. You may close the browser and return later.
-- **AWAITING_USER:** open **Controls** and read the pending question. Answering alone may not resume a run; use the offered resume or recovery button.
-- **SATISFIED:** the selected workflow accepted its candidate. Inspect **Diff** before applying. In Mock, this only means the demonstration finished.
-- **FAILED / INTERRUPTED / CANCELLED:** the run did not produce an accepted result. Its record remains available for inspection. Some interrupted work requires a new attempt or reconciliation.
+Open **Personal Harness.app** from your personal Applications folder. It starts a service bound to `127.0.0.1` and opens the terminal screen in your default browser. The native window has **Open Terminal** if you need to reopen that screen, and **Stop and Quit** for ending the service.
 
-**Interrupt active run** requests a stop and retains the isolated worktree for inspection. **Cancel paused run** applies only to an idle or paused run. A scope change recorded in **Controls** does not rewrite a running request: **Draft new task from change** copies it into the Conversation composer as a linked follow-up for you to review and launch.
+At the top of the browser page, look for **Connected**. This means the browser has a live event-stream connection to the local service. It says nothing about Codex Desktop, account quota, or whether a task is running. **Offline** means the browser has lost that connection.
 
-## Close the application
+The screen may initially look sparse. Panels show facts from the **selected project and run**. An empty Graph or Inspector usually means no run is selected, not that the feature is missing.
 
-Use **Stop and Quit** in the native Personal Harness window to stop the local supervisor. Closing only the browser tab or the native window leaves the service running. Run history is stored locally and survives a restart; unfinished work may need recovery after a restart.
+### Exercise A: create a run
 
-## Current limits
+1. Open **Projects** from the second row if it is closed. If your repository is already listed, click it. Otherwise, enter the **absolute path to the top level of a Git repository** in **Repository path** and click **Add**. Adding a project records its path. **Both Mock and live runs require a clean original checkout** because they create a separate Git worktree.
+2. Under **Conversations**, click **New**. The new conversation becomes selected. Existing conversations can be selected instead; selecting one also selects its latest linked run when it has one.
+3. Open **Conversation**. In **Request**, type: `Demonstrate the run controls with a mock task.`
+4. Leave the mode selector on **Mock**. Click **Run task**. Do **not** click **Ask (live)** for this exercise: Ask uses the model even when Mock is selected.
+5. Under **Runs** in Projects, click the new run if it is not already selected. Its ID is shown in abbreviated form. The run should reach `SATISFIED` after the mock backend finishes.
 
-The installed app's mock path has been checked. Individual live Mode 1–4 controller paths have been exercised in development, but a full coding task launched from the installed app has not been verified. The optional Desktop MCP bridge is not installed or verified in Desktop. There has been no scored comparison against ordinary Codex, so claims of better quality or efficiency would be premature. Live model runs remain deferred by the owner's current instruction.
+**What happened:** the supervisor created a separate Git worktree, a durable run, task, events, and a mock agent record. It did **not** edit the repository's source files or implement the sentence you typed. A mock `SATISFIED` state means the demonstration completed.
 
-For implementation evidence and technical limits, see [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md).
+### Exercise B: trace what happened
+
+Keep that run selected and visit these panels:
+
+1. **Inspector:** find State, Protocol, Tasks, Agents, Tests, and Findings. Protocol should be `MOCK`. A zero Tests count is expected; the mock did not run a test suite.
+2. **Events:** scan the ordered rows. Click one event to reveal its recorded payload. Search for `mock`, or choose `mock` under **All sources**, to narrow the loaded rows. Clear the filter afterward.
+3. **Graph:** click the task node. Its detail card shows the task state and available run details. Use the `+`, `−`, and fit controls to navigate. A single-node mock graph is normal.
+4. **Agents:** select the mock worker record. Return to **Inspector** to see the selected invocation's evidence. It is an invocation record, not a transcript of a human-like conversation.
+5. **Diff:** expect **No candidate diff**. There is no patch to apply.
+
+You have now followed a run from request → event history → task → agent → result. This is the same reading pattern for live runs; live modes add real candidate commits and more evidence.
+
+### Exercise C: learn selection and layout
+
+1. Click a different conversation or start another Mock run. Notice that Graph and Inspector follow the **selected run**, not whichever event you last clicked.
+2. Click a panel name in the second row. It opens a closed panel, focuses an open panel, or closes the currently focused panel. Closing a panel does **not** cancel a run.
+3. Drag a panel tab or divider. The layout is saved on this device. **Maximize** enlarges the focused panel; **Restore** returns to the layout. **Compact** puts panels in a tabbed arrangement; **Grid** returns to the desktop arrangement. **Reset** restores the default arrangement for the current screen width.
+
+## 3. Two actions that look similar but are different
+
+The **Conversation** panel has one request field and two action buttons:
+
+| Action | What it does | Model use | Code changes |
+| --- | --- | --- | --- |
+| **Ask (live)** | Starts a read-only Codex discussion about the selected project. Its answer appears in the conversation. | Yes | No implementation workflow |
+| **Run task** | Creates a run using the mode shown in the selector. | No for Mock; yes for Modes 1–4 | Possible in live modes, in an isolated worktree |
+
+The mode selector controls **Run task**. It does not turn **Ask (live)** into a mock action. A conversation can contain several requests and several runs. A new run is a new attempt, even if you write a similar request.
+
+When a live Ask turn pauses for a resource decision, its message shows a question, a field for your answer, and **Resume discussion**. An active Ask turn may show **Interrupt discussion**. Those controls concern the discussion, not a separate coding run.
+
+## 4. Choose the right workflow
+
+The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you.
+
+| Mode | Work and acceptance gate | Good starting use |
+| --- | --- | --- |
+| **Mock** | Simulates a completed task and records events. No Codex model or code edit. | Learn and check the application. |
+| **Mode 1 · direct** | One worker implements, checks its own work, and reports completion. The supervisor validates the report and candidate snapshot. | Small, low-risk changes. |
+| **Mode 2 · review** | A worker makes a candidate. A separate reviewer inspects that exact commit, records checks and findings, and can send it back for repair. | Changes where an independent second look matters. |
+| **Mode 3 · adversarial** | Adds baseline exploration, a checkpoint plan, code-aware reviews, and tests authored by an implementation-blind tester. The tester is isolated from the new implementation. | Risky behavior changes with useful unit and system test targets. |
+| **Mode 4 · composition** | Decomposes broad work into dependent child runs, routes each child, and requires an independently checked integration result. | Multi-part work with real dependencies. |
+
+**More checks mean more model work and time.** Mode 1 has no required independent reviewer. Mode 3 does not mean “maximum correctness”; it means the supervisor enforces more evidence gates. Its blind-test boundary currently depends on macOS `sandbox-exec` and a passing canary. If that isolation cannot be established, it pauses rather than proceeding blindly. Mode 4 can run independent children in parallel, but its integration and recovery paths have limits.
+
+For a live task, write the request as you would for a careful programmer: name the desired behavior, the relevant project area if you know it, and an observable check. For example: `In this repository, make the CSV importer reject duplicate column names. Add a focused test for that case and run the relevant test command.` The example is guidance for a future live run; do not launch it while live runs are deferred.
+
+## 5. Read a run correctly
+
+### Runs, tasks, and agents are not interchangeable
+
+The **Runs** list tells you whether an *attempt* is active, paused, or finished. **Graph** shows its task structure. **Agents** shows role invocations associated with the selected run. In Mode 4, a graph node may open a **child run**; use **← Parent** to return. Selecting a node reveals its request, scope, dependencies, selected mode, state, and candidate commit when recorded. **Collapse dependents** hides downstream nodes for inspection; it does not cancel them.
+
+### The state labels
+
+| State | What it tells you | Your next move |
+| --- | --- | --- |
+| `CREATED`, `ROUTING`, `READY` | The run or task exists and is preparing work. | Wait or inspect Events. |
+| `RUNNING` | A role or task is active. | Watch Events; leave the browser open or return later. |
+| `VERIFYING` | The supervisor is checking the result. | Wait for the final state. |
+| `AWAITING_USER` | Work paused for a recorded question or resource decision. | Read Controls and answer the actual question. |
+| `SATISFIED` | This mode's required gates passed. | Review Diff and evidence before applying any code. |
+| `FAILED` | The run did not meet its gate or encountered an error. | Inspect Events, Inspector, Tests, and Controls. |
+| `INTERRUPTED` | Active work was stopped. | Inspect the retained evidence; supported recovery varies by phase. |
+| `CANCELLED` | An idle or paused run was cancelled. | Start a new run if needed. |
+
+`SATISFIED` is a workflow result, **not a guarantee of correctness**. In Mock it only means the simulation finished. In a live mode it means that mode's checks accepted the current candidate; you still decide whether to use it.
+
+### What each evidence panel answers
+
+| Panel | Question it helps answer | Important limitation |
+| --- | --- | --- |
+| **Events** | “What happened, in what order?” Search type, source, and payload; filter by task/source/type; click a row for details. **Older** loads earlier pages. | Search and filters cover the records currently loaded in the browser. |
+| **Inspector** | “What is the selected run's current summary and recorded evidence?” It shows state, mode, counts, latest event, tasks, and selected-agent details. | Counts reflect recorded data; zero does not mean a hidden test passed. |
+| **Agents** | “Which roles ran, when, and with what status?” Selecting a row sends its details to Inspector. | It does not expose a complete public Codex transcript. |
+| **Tests** | “Which test outcomes and review findings were recorded?” | The panel shows evidence from the selected run, not every test in the repository. |
+| **Resources** | “What quota and Mode 3 energy information was reported?” | `unknown` means no usable sample; it is not zero usage. |
+| **Diff** | “What patch belongs to the candidate commit?” | Mock and failed runs may have no candidate diff. Very large diffs can be truncated. |
+
+Events are particularly useful when the screen appears to stop: find the latest event, then compare it with the run state and any pending question. An event's color encodes its category; it is not a success verdict by itself.
+
+### Three examples of more complex evidence
+
+These are **reading examples**, not live exercises:
+
+- **Mode 2 repair:** a reviewer rejects candidate A with an open finding. The worker changes the code and creates candidate B. A later reviewer approval must refer to B and resolve the finding before the run can satisfy its gate. In Events, look for the candidate and review sequence; in Tests and Inspector, check the finding and the final candidate. Approval of A would not validate B.
+- **Mode 3 defect:** a blind test exposes a defect on a candidate. An independent code-aware reviewer confirms it, so the energy ledger records a reward for the distinct defect. After a repair, a linked regression test passes and the reviewer verifies resolution; the outstanding energy contribution falls, while the original discovery event remains in history. A mere claim of repair is insufficient. Read the test result, review, and energy events together.
+- **Mode 4 composition:** several child nodes can be ready at once; a dependent node waits for their accepted outputs. The integration node checks the combined result. Click each node to read its scope and dependencies, then **Open child run →** for that child's own evidence. The parent is satisfied only after its required graph, including integration, passes. A failed original attempt remains recorded even if a later recovery attempt succeeds.
+
+## 6. Understand Resources and Memory
+
+**Resources** may show quota windows, a trend chart, and energy events. Quota is based on samples the account actually reports; some windows may be unavailable or stale. The application does not infer exact monetary cost from a quota percentage. The displayed **Energy Δ** is the sum of recorded Mode 3 energy changes for the selected run, not a universal quality score. A verified repair can reduce the outstanding reward for an adversarially confirmed defect; discovery remains in the event history.
+
+**Memory** is the supervisor's local, project-scoped record store. Its tabs are:
+
+- **artifacts:** versioned content with provenance, visibility, summary, use count, and dependencies. Click an artifact and then a version to read its stored text and hash.
+- **experience:** summaries derived from past task records.
+- **playbook:** generalized adversarial strategies with recorded use.
+- **maintenance:** records of bounded cleanup or summary batches.
+
+Search narrows the selected project's memory view. Empty tabs are normal; the app does not fabricate experience or playbook entries. Several learning and retrieval features are optional and **off by default**. Seeing a record in Memory does not mean it was supplied to the latest worker. The blind tester's memory access is separately restricted to material allowed for its sealed baseline.
+
+## 7. Handle pauses, changes, and recovery
+
+Open **Controls** with the relevant run selected. The panel only offers actions valid for that run's current state.
+
+1. **Pending question:** read the full question and enter an answer. Click **Answer**. If **Resume run** appears, click it to continue from a supported safe checkpoint. Answering a question does not always restart work by itself.
+2. **Mode 4 recovery:** **Start Mode 4 recovery attempt** may appear after a failed or interrupted Mode 4 run, or after an answered pause. It creates a **new linked attempt**; it does not erase the old run. Recovery is limited to supported graph states and accepted child reuse. A button's presence does not promise that all recovery preconditions will pass.
+3. **Active run:** **Interrupt active run** asks for confirmation, requests a stop, and retains the isolated worktree and record for inspection. It is a stop action, not an undo action.
+4. **Idle or paused run:** **Cancel paused run** asks for confirmation. It does not cancel an active role invocation.
+5. **Change the request:** enter the new requirement under **Scope changes**, then click **Record proposed change**. The existing run keeps its original request. After the source run finishes, **Draft new task from change** copies a linked follow-up into Conversation; inspect and launch it yourself. **Remove link** detaches that draft from the recorded change.
+
+Some interruption and pause points cannot be resumed automatically. When that happens, use the saved run record to understand what completed, then start a new attempt or reconcile the isolated worktree. The app does not silently replay uncertain external work.
+
+## 8. Review and apply code
+
+Live coding work stays in a harness-owned Git worktree. A candidate commit does **not** modify your original checkout. Follow this sequence when a run reports `SATISFIED`:
+
+1. In **Inspector**, confirm the selected run ID, state, protocol, task outcomes, and any open findings.
+2. In **Tests** and **Events**, read the checks that actually ran. A reviewer approval is evidence, not a replacement for your judgment.
+3. In **Diff**, read the candidate patch. If it is missing, do not infer what changed from the task title.
+4. In **Controls**, read **Apply accepted candidate**. If the panel says the apply is blocked, resolve the stated condition first. Common conditions are a dirty original checkout, a moved original `HEAD`, or an unavailable candidate commit.
+5. When **Review and apply** is available, click it and read the confirmation, including the expected before/after commits and file summary. Confirm only if the patch is the one you want.
+
+Apply uses a Git **fast-forward** with expected commit checks. It does not create a merge commit or push to GitHub. If the original repository changed after the preview, the operation refuses to apply and asks you to refresh the situation. Mock runs have no candidate to apply.
+
+## 9. Diagnose common situations
+
+| What you see | Likely explanation | Check |
+| --- | --- | --- |
+| Graph, Agents, or Inspector is empty | No run is selected, or the selected run has no records of that kind. | Select a run in Projects; check its mode. |
+| `Connected` with no activity | Connection is healthy but no run is active. | Check the selected run state and Events. |
+| `Offline` | The browser lost its local event stream. | Use **Open Terminal** in the launcher; if needed, restart the app. |
+| **Run task** is disabled | No project is selected, the request is blank, or a submission is in progress. | Check Projects and the Request field. |
+| A coding run fails before editing | The repository may be dirty, authentication may be unavailable, or a required boundary may have failed. | Read the error banner and latest Events. |
+| `AWAITING_USER` | The supervisor recorded a question or resource pause. | Open Controls; answer, then use an offered resume/recovery action. |
+| Resources says `unknown` | No usable quota or energy sample was recorded. | Do not treat it as zero; inspect Events for resource reporting. |
+| Tests shows `0` | No test evidence was recorded for this run. | Check the selected mode; Mock and Mode 1 do not require Mode 3's test workflow. |
+| Apply is unavailable | No accepted candidate, or an apply precondition is unmet. | Read the exact reason in Controls; inspect Diff and Git state. |
+| The browser was closed during work | The supervisor continued locally. | Reopen with **Open Terminal**; select the run. |
+
+If the native app itself cannot start the service, its window reports the process exit information. The service keeps run history locally across restarts, but an unfinished in-memory turn can be interrupted and may require recovery.
+
+## 10. A mastery path that costs no model usage
+
+Work through these in order with **Mock** runs:
+
+1. **Trace one run:** create a Mock run, locate its abbreviated ID in Projects and Inspector, find the matching creation and completion events, and explain why its Diff is empty.
+2. **Compare two runs:** start a second Mock request in the same conversation. Switch between the two Runs entries and watch Graph, Inspector, Agents, and Events follow the selection.
+3. **Filter evidence:** use Events search, source, and type filters. Click a row and identify its sequence number, timestamp, source, run ID, task ID, and payload. Clear the filters before leaving.
+4. **Inspect a role:** select the mock worker in Agents and find its task and status in Inspector. Distinguish that agent invocation from the run and task records.
+5. **Rearrange safely:** move and maximize panels, switch Compact/Grid, refresh the browser, and then Reset. Notice that layout and run selection persist independently of the underlying run.
+6. **Draft a follow-up:** on a completed mock run, record a proposed scope change in Controls and draft a linked new task. Read the draft in Conversation. Keep its selector on Mock if you choose to launch it.
+
+After these exercises, you should be able to answer: **Which project am I in? Which run is selected? What mode did it use? What happened? What evidence supports the result? Is there a candidate? What action, if any, is waiting for me?**
+
+## 11. What is still unproven
+
+The installed app's Mock workflow has been checked. Individual live Mode 1–4 controller paths have been exercised during development, but a full coding task launched from the installed app has not been verified. The optional Desktop MCP bridge is built but not installed or verified in Desktop. No scored comparison has shown that this system produces better results or uses less effort than ordinary Codex. Those are evaluation questions, not current capabilities.
+
+The underlying design and test evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md). You can use this guide without reading those engineering reports.
