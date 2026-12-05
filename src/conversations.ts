@@ -23,7 +23,10 @@ export class ConversationService {
       updated_at AS updatedAt FROM conversations WHERE id=?`).get(id) as any;
     if (!row) throw new Error('unknown conversation');
     const messages = (this.store.db.prepare(`SELECT m.id,m.role,m.content,m.run_id AS runId,m.created_at AS createdAt,
-      r.state AS runState FROM conversation_messages m LEFT JOIN runs r ON r.id=m.run_id
+      t.state AS runState,(SELECT h.question FROM human_requests h JOIN tasks ht ON ht.id=h.task_id
+        WHERE ht.run_id=m.run_id ORDER BY h.rowid DESC LIMIT 1) AS humanQuestion
+      FROM conversation_messages m LEFT JOIN tasks t
+      ON t.run_id=m.run_id AND t.parent_id IS NULL
       WHERE m.conversation_id=? ORDER BY m.rowid DESC LIMIT 500`).all(id) as any[]).reverse();
     return { ...row, messages };
   }

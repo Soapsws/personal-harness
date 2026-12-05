@@ -343,7 +343,7 @@ export class Store {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as any;
     if (!row) throw new Error(`unknown task ${taskId}`);
     const routing = this.db.prepare('SELECT selected_mode, frozen FROM routing_decisions WHERE task_id = ?').get(taskId) as any;
-    return { id: row.id, runId: row.run_id, state: row.state, phase: row.phase, reasonCode: row.reason_code,
+    return { id: row.id, runId: row.run_id, parentId: row.parent_id, state: row.state, phase: row.phase, reasonCode: row.reason_code,
       attempt: row.attempt, workspacePath: row.workspace_path, candidateCommit: row.candidate_commit, updatedAt: row.updated_at,
       selectedMode: routing?.selected_mode ?? null, routingFrozen: !!routing?.frozen };
   }

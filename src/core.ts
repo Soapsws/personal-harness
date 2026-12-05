@@ -36,6 +36,7 @@ export interface ExecutionEvent {
 export interface TaskRecord {
   id: string;
   runId: string;
+  parentId: string | null;
   state: TaskState;
   phase: string;
   reasonCode: ReasonCode | null;

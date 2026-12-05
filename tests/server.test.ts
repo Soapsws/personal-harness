@@ -15,8 +15,10 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
   const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
   let discussionTurns = 0;
+  let pauseDiscussion = false;
   const { app } = await buildServer(store, 'test-secret', async () => ({
-    readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [], source: 'test' }), close: async () => {},
+    readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [{ id:'short',
+      usedPercent: pauseDiscussion ? 99 : 0, resetsAt: null, durationMins: 60 }], source: 'test' }), close: async () => {},
     communicate: async () => { discussionTurns++; return 'The fixture is ready.'; }
   }), () => ({ run: async (_prompt, emit) => {
     emit('mock.started', {});
@@ -62,6 +64,29 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Is the fixture ready?',messageId:'message-one'}})).json().runId,message.json().runId);
     assert.equal(discussionTurns,1);
+    pauseDiscussion=true;
+    const paused=(await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'Can you answer after quota resets?',messageId:'message-two'}})).json();
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('discussion did not pause')),3000);
+      const check=setInterval(()=>{if(store.run(paused.runId).tasks[0].state==='AWAITING_USER'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal(discussionTurns,1);
+    const pausedMessage=(await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
+      .messages.find((row:any)=>row.id==='message-two');
+    assert.equal(pausedMessage.runState,'AWAITING_USER');
+    assert.match(pausedMessage.humanQuestion,/Communicative turn paused/);
+    pauseDiscussion=false;
+    const resumed=await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages/message-two/resume`,
+      headers,payload:{answer:'Retry after reset'}});
+    assert.equal(resumed.statusCode,202);
+    await new Promise<void>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('discussion did not resume')),3000);
+      const check=setInterval(()=>{if(store.run(paused.runId).state==='SATISFIED'){
+        clearInterval(check);clearTimeout(timeout);resolve();}},20);
+    });
+    assert.equal(discussionTurns,2);
     const socket = await app.injectWS(`/api/events/stream?projectId=${projectId}`, { headers });
     const received = new Promise<any>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('no streamed event')), 3000);
@@ -75,11 +100,15 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(started.statusCode, 202);
     const runId = started.json().runId;
     assert.ok(runId);
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${runId}/cancel`,headers})).statusCode,409);
     assert.ok((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
       .messages.some((row:any)=>row.runId===runId && row.content==='Say hello'));
     assert.equal((await received).runId, runId);
     socket.terminate();
     assert.notEqual(store.run(runId).state, 'SATISFIED');
+    const idle=store.createRun(projectId,'Idle task','idle-task');
+    assert.equal((await app.inject({method:'POST',url:`/api/runs/${idle.runId}/cancel`,headers})).json().state,'CANCELLED');
+    assert.equal(store.run(idle.runId).state,'CANCELLED');
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('mock run did not complete')), 3000);
       const check = setInterval(() => {

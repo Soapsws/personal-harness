@@ -5,12 +5,13 @@ import { create } from 'zustand';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 
-type Task = { id: string; state: string; phase: string; selectedMode: number | null; parentId?: string | null;
+type Task = { id: string; state: string; phase: string; selectedMode: number | null; parentId: string | null;
   candidateCommit: string | null; reasonCode: string | null };
 type Run = { id: string; projectId: string; originalRequest: string; state: string; createdAt: string; tasks: Task[] };
 type Project = { id: string; repoPath: string; createdAt: string };
 type Conversation = {id:string;projectId:string;title:string;createdAt:string;updatedAt:string;
-  messages:Array<{id:string;role:'user'|'assistant';content:string;runId:string|null;runState:string|null;createdAt:string}>};
+  messages:Array<{id:string;role:'user'|'assistant';content:string;runId:string|null;runState:string|null;
+    humanQuestion:string|null;createdAt:string}>};
 type Event = { id: string; sequence: number; at: string; projectId: string; runId: string | null;
   taskId: string | null; type: string; source: string; payload: Record<string, unknown> };
 type Inspection = { tasks: Array<{id:string;parentId:string|null;phase:string;state:string;candidateCommit:string|null}>;
@@ -145,6 +146,7 @@ function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
   const [prompt, setPrompt] = useState(''), [mode, setMode] = useState<string>('mock'), [busy, setBusy] = useState(false);
+  const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
   const ensureConversation=async()=>{
     if(conversationId)return conversationId;
     const created=await request<Conversation>('/api/conversations',{method:'POST',body:JSON.stringify({
@@ -156,6 +158,11 @@ function ConversationPanel() {
     try{const id=await ensureConversation();await request(`/api/conversations/${encodeURIComponent(id)}/messages`,{
       method:'POST',body:JSON.stringify({message:prompt,messageId:crypto.randomUUID()})});
       setPrompt('');await loadConversation(id);}catch(error){set({error:String(error)});}finally{setBusy(false);}};
+  const resumeDiscussion=async(messageId:string)=>{if(!conversationId)return;try{
+    await request(`/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/resume`,{
+      method:'POST',body:JSON.stringify({answer:chatAnswers[messageId]})});
+    await loadConversation(conversationId);
+  }catch(error){set({error:String(error)});}};
   const submit = async () => {
     if (!projectId || !prompt.trim() || busy) return;
     setBusy(true);
@@ -167,7 +174,13 @@ function ConversationPanel() {
   return <div className="conversation"><div className="transcript">
     {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
       <div className="section-label">{message.role.toUpperCase()} · {time(message.createdAt)}{message.runId?` · RUN ${short(message.runId)}`:''}</div>
-      {message.content}{message.runState && <p>{message.runState}</p>}</div>)}
+      {message.content}{message.runState && <p>{message.runState}</p>}
+      {message.role==='user' && message.runState==='AWAITING_USER' && <div className="chat-pause">
+        <p>{message.humanQuestion ?? 'This discussion is waiting for a resource decision.'}</p>
+        <div className="inline"><input aria-label="Resume answer" placeholder="Your answer" value={chatAnswers[message.id]??''}
+          onChange={e=>setChatAnswers({...chatAnswers,[message.id]:e.target.value})}/>
+          <button disabled={!chatAnswers[message.id]?.trim()} onClick={()=>void resumeDiscussion(message.id)}>Resume discussion</button></div></div>}
+      </div>)}
     {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
       <div className="message user"><div className="section-label">REQUEST · {time(run.createdAt)}</div>{run.originalRequest}</div>}
       <div className="message system"><div className="section-label">RUN {short(run.id)}</div><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b>
@@ -275,6 +288,10 @@ function ControlsPanel() {
   const retryMode4=async()=>{if(!runId||!run)return;try{const result=await request<{runId:string}>(
     `/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({key:crypto.randomUUID()})});
     set({runId:result.runId});await loadRuns(run.projectId);}catch(error){set({error:String(error)});}};
+  const canCancel=!!run && ['CREATED','ROUTING','READY','AWAITING_USER'].includes(run.tasks[0]?.state);
+  const cancel=async()=>{if(!runId||!run||!window.confirm(`Cancel run ${short(runId)}?`))return;
+    try{await request(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});
+      await Promise.all([loadRun(runId),loadRuns(run.projectId)]);}catch(error){set({error:String(error)});}};
   const apply = async () => { if(!runId || applyPreview?.status!=='ready' || !applyPreview.head || !applyPreview.candidate) return;
     if(!window.confirm(`Fast-forward the clean primary checkout from ${short(applyPreview.head)} to ${short(applyPreview.candidate)}?\n\n${applyPreview.files ?? ''}`)) return;
     try { await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
@@ -283,6 +300,7 @@ function ControlsPanel() {
   return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Only safe paused checkpoints can resume automatically.</p>
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
+    {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
       <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??

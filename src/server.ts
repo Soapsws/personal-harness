@@ -65,6 +65,56 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }).catch(error => console.error('janitor tick failed:', error))
       .finally(() => { maintenance = undefined; });
   };
+  const startDiscussion = (conversation: ReturnType<ConversationService['read']>, message: string,
+    messageId: string, runId: string, taskId: string, backend: DiscussionBackend) => {
+    const service = new ConversationService(store);
+    const job = (async () => {
+      let invocationId: string | null = null;
+      try {
+        const state = store.task(taskId).state;
+        if (state === 'CREATED') {
+          store.transition(taskId, 'CREATED', 'READY');
+          store.transition(taskId, 'READY', 'RUNNING', 'started');
+        } else if (state === 'AWAITING_USER') store.transition(taskId, 'AWAITING_USER', 'RUNNING');
+        else throw new Error('discussion has no safe start point');
+        await new ResourceService(store).admitTurn(runId, taskId, 'communicative', backend.readQuota.bind(backend));
+        invocationId = store.recordInvocation(taskId, 'communicative', 'codex', 'running');
+        const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
+          history: conversation.messages.filter((row:any) => row.id !== messageId)
+            .map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
+        const telemetry = backend.drainTelemetry?.();
+        if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
+        if (telemetry) {
+          const counts: Record<string,number> = {};
+          for (const event of telemetry.events) {
+            if (event.method === 'item/agentMessage/delta') counts[event.method] = (counts[event.method] ?? 0) + 1;
+            else store.appendEvent(conversation.projectId, runId, taskId, 'backend.event', 'codex', event);
+          }
+          if (Object.keys(counts).length) store.appendEvent(conversation.projectId, runId, taskId,
+            'backend.event_counts', 'codex', counts);
+          for (const tokens of telemetry.tokenSamples)
+            store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
+        }
+        store.finishInvocation(invocationId, 'completed'); invocationId = null;
+        store.transition(taskId, 'RUNNING', 'VERIFYING');
+        service.append(conversation.id, `${messageId}_reply`, 'assistant', answer, runId);
+        store.transition(taskId, 'VERIFYING', 'SATISFIED');
+      } catch (error) {
+        if (invocationId) store.finishInvocation(invocationId, 'failed');
+        const state = store.task(taskId).state;
+        if (error instanceof ResourceAdmissionError) {
+          store.requestUser(taskId, `Communicative turn paused: ${error.message}`);
+          store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
+        } else {
+          store.appendEvent(conversation.projectId, runId, taskId, 'conversation.error', 'engine', { message: String(error) });
+          if (['CREATED','READY','RUNNING','VERIFYING'].includes(state))
+            store.transition(taskId, state, 'FAILED', 'invalid_result');
+        }
+      }
+    })();
+    activeRuns.set(runId, job);
+    void job.finally(async () => { activeRuns.delete(runId); await backend.close(); });
+  };
   const authenticated = (request: any) => {
     const cookie = /(?:^|;\s*)harness_session=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
@@ -129,48 +179,37 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     catch (error) { return reply.code(500).send({ error: String(error) }); }
     const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
     service.append(conversation.id, messageId, 'user', message, created.runId);
-    const job = (async () => {
-      const taskId = created.taskId, runId = created.runId;
-      let invocationId: string | null = null;
-      try {
-        store.transition(taskId, 'CREATED', 'READY');
-        store.transition(taskId, 'READY', 'RUNNING', 'started');
-        await new ResourceService(store).admitTurn(runId, taskId, 'communicative', backend.readQuota.bind(backend));
-        invocationId = store.recordInvocation(taskId, 'communicative', 'codex', 'running');
-        const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
-          history: conversation.messages.map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
-        const telemetry = backend.drainTelemetry?.();
-        if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
-        if (telemetry) {
-          const counts: Record<string,number> = {};
-          for (const event of telemetry.events) {
-            if (event.method === 'item/agentMessage/delta') counts[event.method] = (counts[event.method] ?? 0) + 1;
-            else store.appendEvent(conversation.projectId, runId, taskId, 'backend.event', 'codex', event);
-          }
-          if (Object.keys(counts).length) store.appendEvent(conversation.projectId, runId, taskId,
-            'backend.event_counts', 'codex', counts);
-          for (const tokens of telemetry.tokenSamples)
-            store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
-        }
-        store.finishInvocation(invocationId, 'completed'); invocationId = null;
-        store.transition(taskId, 'RUNNING', 'VERIFYING');
-        service.append(conversation.id, `${messageId}_reply`, 'assistant', answer, runId);
-        store.transition(taskId, 'VERIFYING', 'SATISFIED');
-      } catch (error) {
-        if (invocationId) store.finishInvocation(invocationId, 'failed');
-        const state = store.task(taskId).state;
-        if (error instanceof ResourceAdmissionError) {
-          store.requestUser(taskId, `Communicative turn paused: ${error.message}`);
-          store.transition(taskId, state, 'AWAITING_USER', 'budget_exhausted');
-        } else {
-          store.appendEvent(conversation.projectId, runId, taskId, 'conversation.error', 'engine', { message: String(error) });
-          store.transition(taskId, state, 'FAILED', 'invalid_result');
-        }
-      }
-    })();
-    activeRuns.set(created.runId, job);
-    void job.finally(async () => { activeRuns.delete(created.runId); await backend.close(); });
+    startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
     return reply.code(202).send({ runId: created.runId, messageId, active: true });
+  });
+  app.post('/api/conversations/:id/messages/:messageId/resume', async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    const service = new ConversationService(store);
+    let conversation: ReturnType<ConversationService['read']>;
+    try { conversation = service.read((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown conversation' }); }
+    const messageId = (request.params as any).messageId;
+    const message = conversation.messages.find((row:any) => row.id === messageId && row.role === 'user');
+    if (!message?.runId) return reply.code(404).send({ error: 'unknown discussion message' });
+    const run = store.run(message.runId), task = run.tasks[0];
+    if (activeRuns.has(run.id) || task.phase !== 'conversation' || task.state !== 'AWAITING_USER' ||
+      task.reasonCode !== 'budget_exhausted' ||
+      store.db.prepare("SELECT 1 FROM invocations WHERE task_id=? AND status='running'").get(task.id))
+      return reply.code(409).send({ error: 'discussion has no safe resource resume point' });
+    const human = store.db.prepare('SELECT id,status FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(task.id) as { id:string; status:string } | undefined;
+    if (!human) return reply.code(409).send({ error: 'resource pause has no question' });
+    if (human.status === 'pending') {
+      let answer: string;
+      try { answer = stringField(request.body, 'answer', 4000); }
+      catch (error) { return reply.code(400).send({ error: String(error) }); }
+      store.answerUser(human.id, answer);
+    } else if (human.status !== 'answered') return reply.code(409).send({ error: 'resource pause answer unavailable' });
+    let backend: DiscussionBackend;
+    try { backend = await openDiscussion(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    startDiscussion(conversation, message.content, messageId, run.id, task.id, backend);
+    return reply.code(202).send({ runId: run.id, messageId, active: true });
   });
   app.get('/api/runs', async (request, reply) => {
     const projectId = (request.query as any)?.projectId;
@@ -331,6 +370,16 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     void job.catch(error => app.log.error({ error: String(error), runId: row.id }, 'Mode 4 retry failed'))
       .finally(async () => { activeRuns.delete(row.id); await backend.close(); });
     return reply.code(202).send({ runId: row.id, active: true });
+  });
+  app.post('/api/runs/:id/cancel', async (request, reply) => {
+    let run: ReturnType<Store['run']>;
+    try { run = store.run((request.params as any).id); }
+    catch { return reply.code(404).send({ error: 'unknown run' }); }
+    const task = run.tasks[0];
+    if (activeRuns.has(run.id) || !['CREATED','ROUTING','READY','AWAITING_USER'].includes(task.state))
+      return reply.code(409).send({ error: 'run cannot be cancelled at an active or terminal checkpoint' });
+    store.transition(task.id, task.state, 'CANCELLED', 'user_cancelled');
+    return { runId: run.id, state: 'CANCELLED' };
   });
   app.post('/api/runs', async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
