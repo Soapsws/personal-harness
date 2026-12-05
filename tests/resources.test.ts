@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { loadConfig } from '../src/config.ts';
-import { ResourceService } from '../src/resources.ts';
+import { ResourceService, validateResourceAdvice } from '../src/resources.ts';
 
 test('quota admission treats missing and stale telemetry as unknown, reserve as a stop, and reset as non-additive', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-resources-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -37,4 +37,12 @@ test('quota admission treats missing and stale telemetry as unknown, reserve as 
     assert.throws(() => service.recordQuota(run.runId, { ...before,
       windows: [{ ...before.windows[0], usedPercent: 101 }] }), /invalid/);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('context resource advice cannot exceed the code-enforced concurrency cap', () => {
+  assert.deepEqual(validateResourceAdvice({ action: 'adjust_concurrency', reason: 'reduce load', maxConcurrency: 1 }, 2),
+    { action: 'adjust_concurrency', reason: 'reduce load', maxConcurrency: 1 });
+  assert.throws(() => validateResourceAdvice({ action: 'adjust_concurrency', reason: 'more work', maxConcurrency: 3 }, 2), /malformed/);
+  assert.throws(() => validateResourceAdvice({ action: 'continue', reason: 'fine', maxConcurrency: 1 }, 2), /malformed/);
+  assert.throws(() => validateResourceAdvice({ action: 'request_user', reason: '', maxConcurrency: null }, 2), /malformed/);
 });

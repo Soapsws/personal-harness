@@ -115,6 +115,52 @@ test('parallel children, shared prerequisite, and integration use accepted snaps
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 4 context advice reduces ready-node concurrency without occupying waiting slots', async () => {
+  const f = fixture(), store = new Store(f.config), leaves = new Leaves(store);
+  class AdvisoryContext extends Context {
+    async adviseResources(input: { readyKeys: string[]; hardConcurrencyCap: number }) {
+      assert.ok(input.readyKeys.length >= 1);
+      assert.equal(input.hardConcurrencyCap, 2);
+      return { action: 'adjust_concurrency' as const, reason: 'pace independent children', maxConcurrency: 1 };
+    }
+  }
+  const context = new AdvisoryContext();
+  try {
+    context.plans.set('Compose app', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    const run = await new Mode4Controller(store, context, leaves)
+      .run(store.registerProject(f.repo), 'Compose app', 'advised');
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal(leaves.peak, 1);
+    assert.ok(store.eventsAfter(run.projectId).some(event => event.type === 'resource.scale' &&
+      event.payload.admittedConcurrency === 1));
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 4 context advice can request a durable pause before children start', async () => {
+  const f = fixture(), store = new Store(f.config), leaves = new Leaves(store);
+  class PausingContext extends Context {
+    async adviseResources() { return { action: 'request_user' as const, reason: 'scope needs owner decision',
+      maxConcurrency: null }; }
+  }
+  const context = new PausingContext();
+  try {
+    context.plans.set('Compose app', { nodes: [work('a', 'Build A')] });
+    const run = await new Mode4Controller(store, context, leaves)
+      .run(store.registerProject(f.repo), 'Compose app', 'advised-pause');
+    assert.equal(run.tasks[0].state, 'AWAITING_USER');
+    assert.equal(run.tasks[0].reasonCode, 'resource_deferred');
+    assert.deepEqual(leaves.starts, []);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM human_requests WHERE task_id=?')
+      .get(run.tasks[0].id) as any).n, 1);
+    await assert.rejects(new Mode4Controller(store, context, leaves).retryFrom(run.id, 'premature'), /answered/);
+    const request = store.db.prepare('SELECT id FROM human_requests WHERE task_id=?').get(run.tasks[0].id) as { id: string };
+    store.answerUser(request.id, 'Continue with the same graph.');
+    const recovered = await new Mode4Controller(store, context, leaves).retryFrom(run.id, 'after-answer');
+    assert.equal(recovered.state, 'SATISFIED');
+    assert.equal(store.run(run.id).tasks[0].state, 'AWAITING_USER');
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('nested composition terminates and failed required child prevents parent success', async () => {
   const f = fixture(), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
   try {

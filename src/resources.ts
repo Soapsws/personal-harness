@@ -3,7 +3,22 @@ import { Store } from './store.ts';
 export type QuotaWindow = { id: string; usedPercent: number; resetsAt: string | null; durationMins: number | null };
 export type QuotaSample = { observedAt: string; windows: QuotaWindow[]; source: string };
 export type Admission = { allow: boolean; reason: string; maxConcurrency: number; telemetry: 'fresh' | 'stale' | 'missing' };
+export type ResourceAdvice = { action: 'continue' | 'adjust_concurrency' | 'defer_new_work' | 'request_user' | 'fail';
+  reason: string; maxConcurrency: number | null };
 export class ResourceAdmissionError extends Error {}
+
+export function validateResourceAdvice(raw: unknown, hardCap: number): ResourceAdvice {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('malformed resource advice');
+  const advice = raw as Record<string, unknown>;
+  if (!['continue','adjust_concurrency','defer_new_work','request_user','fail'].includes(String(advice.action)) ||
+    typeof advice.reason !== 'string' || !advice.reason.trim() || advice.reason.length > 1000 ||
+    (advice.maxConcurrency !== null && (!Number.isInteger(advice.maxConcurrency) ||
+      (advice.maxConcurrency as number) < 1 || (advice.maxConcurrency as number) > hardCap)) ||
+    (advice.action === 'adjust_concurrency' && advice.maxConcurrency === null) ||
+    (advice.action !== 'adjust_concurrency' && advice.maxConcurrency !== null))
+    throw new Error('malformed resource advice');
+  return advice as ResourceAdvice;
+}
 
 export class ResourceService {
   readonly store: Store;

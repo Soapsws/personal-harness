@@ -20,7 +20,7 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|status|events|human-requests|respond|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|mode4-retry|status|events|human-requests|respond|artifact> [options]');
   const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
   if (command === 'mode3-run') {
     if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
@@ -106,6 +106,14 @@ async function main() {
       const backend = await CodexModeBackend.open();
       try { console.log(JSON.stringify(await new Mode4Controller(store, backend, new Mode4CodexLeaves(store))
         .run(projectId, request, key, option('--mode') === '4' ? 4 : undefined), null, 2)); }
+      finally { await backend.close(); }
+    } else if (command === 'mode4-retry') {
+      const runId = option('--run'), key = option('--key');
+      if (!runId || !key || !process.argv.includes('--live'))
+        throw new Error('mode4-retry requires --live, --run and --key');
+      const backend = await CodexModeBackend.open();
+      try { console.log(JSON.stringify(await new Mode4Controller(store, backend, new Mode4CodexLeaves(store))
+        .retryFrom(runId, key), null, 2)); }
       finally { await backend.close(); }
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { chooseMode, validateDecision, type Mode, type RoutingDecision } from './router.ts';
 import type { ContextInput } from './mode1.ts';
 import { Store } from './store.ts';
-import { ResourceService, type QuotaSample } from './resources.ts';
+import { ResourceService, validateResourceAdvice, type QuotaSample, type ResourceAdvice } from './resources.ts';
 import { contextPackage } from './context-broker.ts';
 
 export type Mode4Node = { key: string; request: string; scope: string; kind: 'work' | 'integration' | 'sweep';
@@ -19,6 +19,9 @@ export interface Mode4ContextBackend {
   decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number;
     retrievedArtifacts?: Array<{ title: string; summary: string; content: string }>; similarExperience?: unknown[] }): Promise<unknown>;
   readQuota?(): Promise<QuotaSample | null>;
+  adviseResources?(input: { request: string; projectPath: string; runId: string; depth: number;
+    readyKeys: string[]; pendingCount: number; completedCount: number; remainingNodeBudget: number;
+    elapsedMs: number; hardConcurrencyCap: number; quota: QuotaSample | null }): Promise<ResourceAdvice>;
   assessSweep?(input: { node: Mode4Node; request: SweepRequest; remainingNodes: number; projectPath: string }): Promise<
     { action: 'sweep'; request: string; scope: string } | { action: 'pause'; reason: string }>;
   assessRepair?(input: { node: Mode4Node; request: RepairRequest; remainingNodes: number; projectPath: string }): Promise<
@@ -326,7 +329,28 @@ export class Mode4Controller {
           return dep.state === 'SATISFIED' && (!dep.provisional || n.sweepFor === dep.key);
         }));
         if (!ready.length) throw new Error('Mode 4 graph has blocked dependencies');
-        const batch = ready.slice(0, admission.maxConcurrency);
+        let concurrency = Math.min(ready.length, admission.maxConcurrency);
+        if (this.backend.adviseResources) {
+          const rawAdvice = await this.backend.adviseResources({ request, projectPath: this.store.projectPath(projectId),
+            runId, depth, readyKeys: ready.map(n => n.key), pendingCount: pending.length,
+            completedCount: nodes.filter(n => n.state === 'SATISFIED').length,
+            remainingNodeBudget: budget.max - budget.used,
+            elapsedMs: Date.now() - Date.parse(this.store.run(runId).createdAt),
+            hardConcurrencyCap: admission.maxConcurrency, quota: new ResourceService(this.store).latest(runId) });
+          const advice = validateResourceAdvice(rawAdvice, admission.maxConcurrency);
+          this.store.appendEvent(projectId, runId, taskId, 'resource.advice', 'engine', advice);
+          if (advice.action === 'fail') throw new Error(`context resource advice failed run: ${advice.reason}`);
+          if (advice.action === 'defer_new_work' || advice.action === 'request_user') {
+            this.store.requestUser(taskId, `Mode 4 resource advice: ${advice.reason}`);
+            this.store.transition(taskId, 'RUNNING', 'AWAITING_USER', 'resource_deferred');
+            return { runId, state: 'AWAITING_USER', commit: null };
+          }
+          if (advice.action === 'adjust_concurrency') concurrency = Math.min(concurrency, advice.maxConcurrency!);
+        }
+        this.store.appendEvent(projectId, runId, taskId, 'resource.scale', 'engine',
+          { ready: ready.length, pending: pending.length, admittedConcurrency: concurrency,
+            hardCap: admission.maxConcurrency });
+        const batch = ready.slice(0, concurrency);
         const outcomes = await Promise.allSettled(batch.map(n => this.executeNode(projectId, runId, taskId, n, baseCommit, depth, budget)));
         const failure = outcomes.find(o => o.status === 'rejected');
         if (failure?.status === 'rejected') throw failure.reason;
@@ -363,8 +387,11 @@ export class Mode4Controller {
   }
   async retryFrom(oldRunId: string, newKey: string) {
     const old = this.store.run(oldRunId), root = old.tasks[0];
-    if (!['FAILED','INTERRUPTED'].includes(root.state) || root.selectedMode !== 4)
-      throw new Error('only a failed or interrupted Mode 4 parent can start a recovery attempt');
+    const answeredPause = root.state === 'AWAITING_USER' && root.reasonCode === 'resource_deferred' &&
+      (this.store.db.prepare(`SELECT status FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1`)
+        .get(root.id) as any)?.status === 'answered';
+    if (!(['FAILED','INTERRUPTED'].includes(root.state) || answeredPause) || root.selectedMode !== 4)
+      throw new Error('Mode 4 recovery requires failure, interruption or an answered resource pause');
     const graph = this.store.db.prepare('SELECT * FROM mode4_graphs WHERE run_id=?').get(oldRunId) as any;
     if (!graph || graph.revision !== 1) throw new Error('recovery of revised Mode 4 graphs requires manual replanning');
     const plan = JSON.parse(graph.plan_json) as Mode4Plan;

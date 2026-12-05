@@ -3,6 +3,7 @@ import type { ContextInput, ModeAgentBackend, WorkerInput, WorkerReport } from '
 import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from './mode2.ts';
 import type { AdversarialTest, CheckpointReview, ExplorationQuestion, ExplorationResult,
   Mode3Backend, Mode3Context, Mode3Plan, TestOutcome } from './mode3.ts';
+import type { ResourceAdvice } from './resources.ts';
 
 const routeSchema = {
   type: 'object', additionalProperties: false,
@@ -45,6 +46,11 @@ const workerSchema = {
         reason: { type: 'string' }, uncertainty: { type: 'string' },
         request: { type: 'string' }, scope: { type: 'string' } } } }
 };
+const resourceAdviceSchema = { type: 'object', additionalProperties: false,
+  required: ['action', 'reason', 'maxConcurrency'], properties: {
+    action: { type: 'string', enum: ['continue','adjust_concurrency','defer_new_work','request_user','fail'] },
+    reason: { type: 'string' }, maxConcurrency: { type: ['integer','null'] }
+  } };
 const mode2WorkerSchema = {
   ...workerSchema,
   required: [...workerSchema.required, 'approach'],
@@ -215,6 +221,27 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
         durationMins: typeof item.windowDurationMins === 'number' ? item.windowDurationMins : null }];
     });
     return { observedAt: new Date().toISOString(), windows, source: 'app-server' };
+  }
+  async adviseResources(input: { request: string; projectPath: string; runId: string; depth: number;
+    readyKeys: string[]; pendingCount: number; completedCount: number; remainingNodeBudget: number;
+    elapsedMs: number; hardConcurrencyCap: number; quota: import('./resources.ts').QuotaSample | null }): Promise<ResourceAdvice> {
+    const thread = await this.server.request('thread/start', { cwd: input.projectPath,
+      sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are the task-scoped context agent advising resource allocation at one Mode 4 checkpoint. ` +
+      `Use observed progress and quota, not a precise token forecast. Do not inspect implementation files or start work. ` +
+      `Original request: ${input.request}\nRun ID: ${input.runId}; depth: ${input.depth}. ` +
+      `Ready node keys: ${JSON.stringify(input.readyKeys)}; pending: ${input.pendingCount}; ` +
+      `completed: ${input.completedCount}; remaining node budget: ${input.remainingNodeBudget}. ` +
+      `Elapsed ms: ${input.elapsedMs}; hard concurrency cap: ${input.hardConcurrencyCap}. ` +
+      `Observed quota (null means unknown): ${JSON.stringify(input.quota)}. ` +
+      `Return continue, adjust_concurrency, defer_new_work, request_user or fail with a concise reason. ` +
+      `Only adjust_concurrency may include an integer maxConcurrency from 1 to the hard cap; other actions use null. ` +
+      `Do not request a pause merely because telemetry is missing; the harness already uses a conservative cap.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 60000, 'never',
+      { sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: resourceAdviceSchema });
+    if (turn.status !== 'completed') throw new Error(`resource advice turn ${turn.status}`);
+    return finalJson(turn.messages);
   }
 
   private async assessMode4Followup(kind: 'sweep' | 'repair', input: { node: { key: string; scope: string };
