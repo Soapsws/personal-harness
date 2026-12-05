@@ -12,6 +12,7 @@ import { MockMode2Backend, defaultMode2Decision } from './mode2.ts';
 import { Mode3Controller } from './mode3-controller.ts';
 import { Mode4Controller } from './mode4.ts';
 import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
+import { JanitorService } from './janitor.ts';
 
 function option(name: string) {
   const index = process.argv.indexOf(name);
@@ -20,7 +21,7 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|mode4-retry|status|events|human-requests|respond|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode1-resume|mode2-demo|mode2-run|mode2-resume|mode3-run|mode3-resume|mode4-run|mode4-retry|janitor-schedule|janitor-tick|janitor-schedules|status|events|human-requests|respond|artifact> [options]');
   const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
   if (command === 'mode3-run') {
     if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
@@ -115,6 +116,39 @@ async function main() {
       try { console.log(JSON.stringify(await new Mode4Controller(store, backend, new Mode4CodexLeaves(store))
         .retryFrom(runId, key), null, 2)); }
       finally { await backend.close(); }
+    } else if (command === 'janitor-schedule') {
+      const project = option('--project'), scope = option('--scope') ?? 'development';
+      const intervalMins = Number(option('--interval-mins')), maxBatch = Number(option('--max-batch') ?? '5');
+      if (!project || !Number.isSafeInteger(intervalMins) || intervalMins < 1)
+        throw new Error('janitor-schedule requires --project and --interval-mins >= 1');
+      console.log(JSON.stringify({ scheduleId: new JanitorService(store).schedule(project, scope,
+        intervalMins * 60_000, maxBatch) }));
+    } else if (command === 'janitor-schedules') {
+      console.log(JSON.stringify(store.db.prepare('SELECT * FROM maintenance_schedules ORDER BY next_at,id').all(), null, 2));
+    } else if (command === 'janitor-tick') {
+      if (!process.argv.includes('--live')) throw new Error('janitor-tick requires --live');
+      const janitorSession: { backend?: CodexModeBackend } = {};
+      try {
+        const result = await new JanitorService(store).runDue(new Date(), async input => {
+          if (!input.candidates.artifacts.length && !input.candidates.playbook.length &&
+            !input.candidates.experience.length) return [];
+          janitorSession.backend ??= await CodexModeBackend.open();
+          const enriched = {
+            artifacts: input.candidates.artifacts.map(row => {
+              const content = store.artifact({ id: row.id, version: row.version }).content;
+              return { ...row, content: content.slice(0, 4000), truncated: content.length > 4000 };
+            }),
+            playbook: input.candidates.playbook.map(row => ({ ...row,
+              evidence: store.db.prepare('SELECT applicability,invariant,strategy,prerequisites FROM playbook_entries WHERE id=? AND version=?')
+                .get(row.id, row.version) })),
+            experience: input.candidates.experience.map(row => ({ ...row,
+              request: store.run(store.task(row.task_id).runId).originalRequest.slice(0, 1000) }))
+          };
+          return janitorSession.backend.proposeMaintenance({ projectPath: store.projectPath(input.projectId),
+            scope: input.scope, maxBatch: input.maxBatch, candidates: enriched });
+        });
+        console.log(JSON.stringify(result, null, 2));
+      } finally { await janitorSession.backend?.close(); }
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');
       console.log(JSON.stringify(store.run(id), null, 2));

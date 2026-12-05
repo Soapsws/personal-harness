@@ -1,6 +1,6 @@
 # Milestone 7 working checkpoint: memory and resource services
 
-Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 13 migrates earlier state in place.
+Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milestone 7**. SQLite schema version 14 migrates earlier state in place.
 
 ## Implemented and tested
 
@@ -24,8 +24,9 @@ Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milest
 - Earlier Mode 3 checkpoint reviews are reused on a new commit only when the complete Git tree and applicable test outcomes match the approved version and no findings are open. This records the identical-tree evidence and avoids a duplicate energy credit. Changed trees still receive independent rechecks. Mode 2 continues to review each new candidate. Account quota lookup now finds the latest quota record even after more than 100 unrelated token samples.
 - Mode 1 can now resume an answered quota pause that occurred after routing and before its worker turn, on the same clean worktree and task after restart. It checks the current human request, active invocations and quota again, and accepts only an actual completed worker report and committed candidate. `mode1-resume --live --run` exposes this path. Routing-stage pauses and uncertain interrupted turns remain separate recovery cases.
 - Mode 4 now asks the existing context backend for bounded resource advice at each ready-node batch. The harness validates the advice, caps concurrency to its hard admission result and actual ready width, records scaling evidence, and can create a durable human pause. An answered resource pause can start a new attempt from the pinned graph through `mode4-retry --live --run --key`; the paused attempt remains intact. The live advice turn itself has not yet been exercised.
+- `janitor-schedule`, `janitor-schedules` and opt-in `janitor-tick --live` expose scheduled maintenance without a permanent model session. A due tick skips empty candidates and unchanged candidate snapshots, otherwise opens a stateless read-only janitor turn for at most the scheduled batch size. The harness checks each proposal against the candidate batch, project namespace, immutable source versions and action-specific rules before publication. The CLI empty-project path is tested; live model-generated maintenance has not yet been validated. A long-running service timer remains for Milestone 8.
 
-`pnpm test`: 72/72 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing, independent ranking flags, playbook/evaluation partition isolation, stateless maintenance and stale publication, shared quota admission and reserve, bounded Mode 4 resource advice, durable human answers, Mode 4 reuse after context timeout, separate Mode 3 role handoffs, a same-task Mode 1 quota pause and Mode 2 repair resumed across restart, and same-task Mode 3 final search and checkpoint repair resume with isolation and energy preservation.
+`pnpm test`: 73/73 passing at this checkpoint. `pnpm typecheck` and `git diff --check`: passed. Tests include artifact version conflicts and blind filtering, context coalescing, independent ranking flags, playbook/evaluation partition isolation, scheduled maintenance and stale publication, shared quota admission and reserve, bounded Mode 4 resource advice, durable human answers, Mode 4 reuse after context timeout, separate Mode 3 role handoffs, a same-task Mode 1 quota pause and Mode 2 repair resumed across restart, and same-task Mode 3 final search and checkpoint repair resume with isolation and energy preservation.
 
 ## Still required for Milestone 7
 
@@ -33,7 +34,7 @@ Date: 2026-12-04/05. This is a tested sub-checkpoint, **not completion of Milest
 - Extend resource advice beyond Mode 4 batches to other long-running checkpoints, and validate the live App Server advice turn. Hard turn admission, a shared account quota envelope and graph-width scaling are implemented.
 - Integrate context-request fulfillment and usefulness feedback into ordinary role completion reports beyond Mode 3 exploration. Calibrated feature weights and ablations belong to Milestone 10.
 - Extend evidence-scoped invalidation beyond exact-tree reuse where a reliable dependency proof exists. Changed Mode 3 trees currently recheck all earlier checkpoints; Mode 2 independently reviews each candidate. This is conservative but can cost extra work.
-- Invoke the scheduled janitor from a running service and bound repeat/duplicate refresh proposals. The due-runner and interrupted-batch reconciliation exist, but no service timer or live refresh-agent call exists yet.
+- Invoke the scheduled janitor from a running service. The CLI due-tick, unchanged-input guard and interrupted-batch reconciliation exist, but no service timer or live refresh-agent validation exists yet.
 - Add role-handoff hysteresis and context occupancy measurements where the App Server exposes them. Live worker, reviewer and blind-thread replacement succeeded in a bounded disposable fixture; a context-role replacement was not exercised.
 
 Do not treat this checkpoint as a completed Milestone 7. Keep the working tree/revision recoverable and continue with these items before moving to Milestone 8.

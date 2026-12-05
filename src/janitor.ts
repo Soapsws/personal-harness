@@ -143,7 +143,9 @@ export class JanitorService {
       !Number.isInteger(maxBatch) || maxBatch < 1 || maxBatch > this.store.config.janitorMaxBatch ||
       !Number.isFinite(Date.parse(firstAt))) throw new Error('invalid janitor schedule');
     const id = hash([projectId, scope]);
-    this.store.db.prepare(`INSERT INTO maintenance_schedules VALUES (?,?,?,?,?,?,1,NULL)
+    this.store.db.prepare(`INSERT INTO maintenance_schedules
+      (id,project_id,namespace,interval_ms,max_batch,next_at,enabled,last_batch_id)
+      VALUES (?,?,?,?,?,?,1,NULL)
       ON CONFLICT(id) DO UPDATE SET interval_ms=excluded.interval_ms,max_batch=excluded.max_batch,
       next_at=excluded.next_at,enabled=1`).run(id, projectId, scope, intervalMs, maxBatch, firstAt);
     return id;
@@ -162,16 +164,37 @@ export class JanitorService {
       const unfinished = this.store.db.prepare(`SELECT * FROM maintenance_batches WHERE project_id=? AND namespace=?
         AND status='running' ORDER BY created_at LIMIT 1`).get(schedule.project_id, schedule.namespace) as any;
       let proposals: MaintenanceProposal[];
+      let inputHash: string | null = null;
       if (unfinished) proposals = JSON.parse(unfinished.input_json);
-      else proposals = await propose({ projectId: schedule.project_id, scope: schedule.namespace,
-        maxBatch: schedule.max_batch, candidates: this.candidates(schedule.project_id, schedule.namespace,
-          schedule.max_batch) });
+      else {
+        const candidates = this.candidates(schedule.project_id, schedule.namespace, schedule.max_batch);
+        inputHash = hash(candidates);
+        if (inputHash === schedule.last_input_hash) {
+          const next = new Date(Math.max(Date.parse(schedule.next_at), at.getTime()) + schedule.interval_ms).toISOString();
+          this.store.db.prepare('UPDATE maintenance_schedules SET next_at=? WHERE id=?').run(next, schedule.id);
+          results.push({ scheduleId: schedule.id, batchId: null, status: 'unchanged' });
+          continue;
+        }
+        proposals = await propose({ projectId: schedule.project_id, scope: schedule.namespace,
+          maxBatch: schedule.max_batch, candidates });
+        if (Array.isArray(proposals)) for (const proposal of proposals) {
+          if (proposal.kind === 'artifact' && !candidates.artifacts.some(row =>
+            row.id === proposal.id && row.version === proposal.expectedVersion))
+            throw new Error('janitor artifact proposal outside candidate batch');
+          if (proposal.kind === 'playbook' && !candidates.playbook.some(row =>
+            row.id === proposal.id && row.version === proposal.expectedVersion))
+            throw new Error('janitor playbook proposal outside candidate batch');
+          if (proposal.kind === 'experience' && !proposal.sourceTaskIds.every(id =>
+            candidates.experience.some(row => row.task_id === id)))
+            throw new Error('janitor experience proposal outside candidate batch');
+        }
+      }
       if (!Array.isArray(proposals) || proposals.length > schedule.max_batch)
         throw new Error('janitor agent exceeded scheduled batch limit');
       const batch = proposals.length ? this.runBatch(schedule.project_id, schedule.namespace, proposals) : null;
       const next = new Date(Math.max(Date.parse(schedule.next_at), at.getTime()) + schedule.interval_ms).toISOString();
-      this.store.db.prepare('UPDATE maintenance_schedules SET next_at=?,last_batch_id=? WHERE id=?')
-        .run(next, batch?.id ?? schedule.last_batch_id, schedule.id);
+      this.store.db.prepare('UPDATE maintenance_schedules SET next_at=?,last_batch_id=?,last_input_hash=COALESCE(?,last_input_hash) WHERE id=?')
+        .run(next, batch?.id ?? schedule.last_batch_id, inputHash, schedule.id);
       results.push({ scheduleId: schedule.id, batchId: batch?.id ?? null, status: batch?.status ?? 'empty' });
     }
     return results;

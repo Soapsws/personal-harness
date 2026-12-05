@@ -76,5 +76,29 @@ test('stateless janitor maintains derived artifacts, experience summaries and pl
     });
     assert.equal(recovered[0].status, 'completed');
     assert.equal((store.db.prepare('SELECT MAX(version) AS n FROM experience_summaries').get() as any).n, 2);
+    janitor.schedule(project, 'development', 60_000, 1, '2000-01-01T00:00:00.000Z');
+    const unchanged = await janitor.runDue(new Date(), async () => {
+      throw new Error('unchanged evidence must not invoke janitor');
+    });
+    assert.equal(unchanged[0].status, 'unchanged');
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('janitor CLI schedules and ticks an empty project without opening a model session', () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-janitor-cli-')), repo = join(root, 'repo'); mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
+  const dataDir = join(root, 'data');
+  const cli = (...args: string[]) => JSON.parse(execFileSync('node',
+    ['--experimental-strip-types', 'src/cli.ts', ...args, '--data-dir', dataDir],
+    { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' }));
+  try {
+    const project = cli('init', '--repo', repo).projectId;
+    const scheduled = cli('janitor-schedule', '--project', project, '--interval-mins', '1', '--max-batch', '2');
+    assert.ok(scheduled.scheduleId);
+    const result = cli('janitor-tick', '--live');
+    assert.equal(result[0].status, 'empty');
+    assert.equal(cli('janitor-schedules').length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

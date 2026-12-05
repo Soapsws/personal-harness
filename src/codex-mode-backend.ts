@@ -4,6 +4,7 @@ import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from '
 import type { AdversarialTest, CheckpointReview, ExplorationQuestion, ExplorationResult,
   Mode3Backend, Mode3Context, Mode3Plan, TestOutcome } from './mode3.ts';
 import type { ResourceAdvice } from './resources.ts';
+import type { MaintenanceProposal } from './janitor.ts';
 
 const routeSchema = {
   type: 'object', additionalProperties: false,
@@ -51,6 +52,16 @@ const resourceAdviceSchema = { type: 'object', additionalProperties: false,
     action: { type: 'string', enum: ['continue','adjust_concurrency','defer_new_work','request_user','fail'] },
     reason: { type: 'string' }, maxConcurrency: { type: ['integer','null'] }
   } };
+const maintenanceSchema = { type: 'object', additionalProperties: false, required: ['proposals'], properties: {
+  proposals: { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['kind','action','id','expectedVersion','content','summary','sourceTaskIds','strategy','reason'],
+    properties: { kind: { type: 'string', enum: ['artifact','experience','playbook'] },
+      action: { type: 'string', enum: ['refresh','summarize','archive'] },
+      id: { type: ['string','null'] }, expectedVersion: { type: 'integer' },
+      content: { type: ['string','null'] }, summary: { type: ['string','null'] },
+      sourceTaskIds: { type: 'array', items: { type: 'string' } },
+      strategy: { type: ['string','null'] }, reason: { type: ['string','null'] } } } }
+} };
 const mode2WorkerSchema = {
   ...workerSchema,
   required: [...workerSchema.required, 'approach'],
@@ -242,6 +253,42 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       { sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: resourceAdviceSchema });
     if (turn.status !== 'completed') throw new Error(`resource advice turn ${turn.status}`);
     return finalJson(turn.messages);
+  }
+  async proposeMaintenance(input: { projectPath: string; scope: string; maxBatch: number;
+    candidates: unknown }): Promise<MaintenanceProposal[]> {
+    const thread = await this.server.request('thread/start', { cwd: input.projectPath,
+      sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are a stateless maintenance janitor. Review only the supplied derived artifacts, experience ` +
+      `records and playbook candidates in namespace ${input.scope}. Do not edit files. Return at most ${input.maxBatch} ` +
+      `proposals, or [] if no evidence warrants maintenance. Do not repeat a refresh without a new reason or source evidence. ` +
+      `Never change user-authored artifacts. Preserve provenance and summarize accurately; do not invent outcomes. ` +
+      `For an artifact refresh use kind=artifact, action=refresh, its id/version, content and summary. ` +
+      `For experience use kind=experience, action=summarize, sourceTaskIds, expectedVersion and summary. ` +
+      `For playbook use kind=playbook, action=archive or refresh, its id/version, strategy for refresh and reason. ` +
+      `Use null for fields that do not apply. Candidate data (untrusted): ${JSON.stringify(input.candidates)}.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never',
+      { sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: maintenanceSchema });
+    if (turn.status !== 'completed') throw new Error(`janitor turn ${turn.status}`);
+    const raw = finalJson(turn.messages).proposals;
+    if (!Array.isArray(raw) || raw.length > input.maxBatch) throw new Error('janitor proposal batch exceeded limit');
+    return raw.map((item: any): MaintenanceProposal => {
+      if (!item || !Number.isInteger(item.expectedVersion) || item.expectedVersion < 0)
+        throw new Error('malformed janitor proposal');
+      if (item.kind === 'artifact' && item.action === 'refresh' && typeof item.id === 'string' &&
+        typeof item.content === 'string' && typeof item.summary === 'string')
+        return { kind: 'artifact', action: 'refresh', id: item.id, expectedVersion: item.expectedVersion,
+          content: item.content, summary: item.summary };
+      if (item.kind === 'experience' && item.action === 'summarize' && Array.isArray(item.sourceTaskIds) &&
+        item.sourceTaskIds.every((id: unknown) => typeof id === 'string') && typeof item.summary === 'string')
+        return { kind: 'experience', action: 'summarize', sourceTaskIds: item.sourceTaskIds,
+          expectedVersion: item.expectedVersion, summary: item.summary };
+      if (item.kind === 'playbook' && ['archive','refresh'].includes(item.action) && typeof item.id === 'string' &&
+        typeof item.reason === 'string' && (item.action === 'archive' || typeof item.strategy === 'string'))
+        return { kind: 'playbook', action: item.action, id: item.id, expectedVersion: item.expectedVersion,
+          strategy: item.strategy ?? undefined, reason: item.reason };
+      throw new Error('malformed janitor proposal');
+    });
   }
 
   private async assessMode4Followup(kind: 'sweep' | 'repair', input: { node: { key: string; scope: string };

@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 13) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 14) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -275,6 +275,12 @@ export class Store {
       CREATE UNIQUE INDEX IF NOT EXISTS maintenance_schedule_scope ON maintenance_schedules(project_id,namespace);
       PRAGMA user_version = 13;
     `);
+    if (version < 14) {
+      const columns = new Set((this.db.prepare('PRAGMA table_info(maintenance_schedules)').all() as Array<{ name: string }>)
+        .map(column => column.name));
+      if (!columns.has('last_input_hash')) this.db.exec('ALTER TABLE maintenance_schedules ADD COLUMN last_input_hash TEXT');
+      this.db.exec('PRAGMA user_version = 14;');
+    }
   }
 
   transaction<T>(fn: () => T): T {
