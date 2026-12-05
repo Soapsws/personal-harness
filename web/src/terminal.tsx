@@ -458,6 +458,7 @@ export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
   const [visible, setVisible] = useState<string[]>([]);
+  const [activePanelId,setActivePanelId]=useState<string|null>(null),[maximized,setMaximized]=useState(false);
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
   const compactRef=useRef(compact),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
@@ -490,6 +491,9 @@ export function App() {
   const onReady = (event: DockviewReadyEvent) => {
     const dock = event.api; setApi(dock);
     restore(dock,compactRef.current);
+    setActivePanelId(dock.activePanel?.id??null);
+    dock.onDidActivePanelChange(()=>setActivePanelId(dock.activePanel?.id??null));
+    dock.onDidMaximizedGroupChange(()=>setMaximized(dock.hasMaximizedGroup()));
     dock.onDidLayoutChange(() => { if(rebuilding.current)return;
       localStorage.setItem(layoutKey(compactRef.current),JSON.stringify({version:1,layout:dock.toJSON()}));
       setVisible(dock.panels.map(p=>p.id)); });
@@ -498,11 +502,16 @@ export function App() {
     compactRef.current=event.matches;setCompact(event.matches);if(api)restore(api,event.matches);
   };media.addEventListener('change',change);return()=>media.removeEventListener('change',change);},[api]);
   const toggle = (id: keyof typeof panels) => { if (!api) return;
-    const panel=api.getPanel(id); if (panel) panel.api.close(); else api.addPanel({id,component:id,title:labels[id]}); };
+    const panel=api.getPanel(id); if (panel) {
+      if(api.activePanel?.id===id)panel.api.close();else panel.api.setActive();
+    } else api.addPanel({id,component:id,title:labels[id]}); };
+  const maximize=()=>{if(!api)return;if(api.hasMaximizedGroup())api.exitMaximizedGroup();
+    else if(api.activePanel)api.maximizeGroup(api.activePanel);};
   const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
   const reset = () => { localStorage.removeItem(layoutKey(compact));if(api)restore(api,compact,true); };
   return <div className="app"><header className="topbar"><div className="brand"><span className="mark">◇</span><strong>PERSONAL HARNESS</strong><small>TERMINAL</small></div>
     <div className="topmeta"><span>{project?.repoPath ?? 'No project selected'}</span><b className={connected?'live':'offline'}>{connected?'● LIVE':'○ OFFLINE'}</b></div>
+    <button className="subtle" disabled={!activePanelId} onClick={maximize}>{maximized?'Restore panel':'Maximize panel'}</button>
     <button className="subtle" onClick={switchLayout}>{compact?'Workstation':'Compact'}</button>
     <button className="subtle" onClick={reset}>Reset layout</button></header>
     <nav className="toolbar"><span className="section-label">PANELS</span>{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
