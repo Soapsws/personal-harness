@@ -46,17 +46,30 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
 };
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
 const time = (date: string) => new Date(date).toLocaleTimeString();
-const loadProjects = async () => useView.getState().set({ projects: await request<Project[]>('/api/projects') });
+const loadProjects = async () => {const projects=await request<Project[]>('/api/projects');
+  const state=useView.getState();
+  if(!state.projectId || !projects.some(project=>project.id===state.projectId))
+    state.set({projects,projectId:null,runId:null,conversationId:null,error:null});
+  else state.set({projects});};
 const loadRuns = async (projectId: string) => {const runs=await request<Run[]>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
   if(useView.getState().projectId===projectId)useView.getState().set({runs});};
 const loadConversations = async (projectId:string) => {const conversations=await request<Conversation[]>(
   `/api/conversations?projectId=${encodeURIComponent(projectId)}`);
   if(useView.getState().projectId===projectId)useView.getState().set({conversations});};
-const loadConversation = async (id:string) => {const conversation=await request<Conversation>(
-  `/api/conversations/${encodeURIComponent(id)}`);
-  if(useView.getState().conversationId===id)useView.getState().set({conversation});};
-const loadRun = async (runId: string) => {const run=await request<Run>(`/api/runs/${encodeURIComponent(runId)}`);
-  if(useView.getState().runId===runId)useView.getState().set({run});};
+const loadConversation = async (id:string) => {let conversation:Conversation;
+  try{conversation=await request<Conversation>(`/api/conversations/${encodeURIComponent(id)}`);}
+  catch(error){if(String(error).includes('404') && useView.getState().conversationId===id){
+    useView.getState().set({conversationId:null,conversation:null});return;}throw error;}
+  const state=useView.getState();if(state.conversationId===id){
+    if(conversation.projectId!==state.projectId)state.set({conversationId:null,conversation:null});
+    else state.set({conversation});}};
+const loadRun = async (runId: string) => {let run:Run;
+  try{run=await request<Run>(`/api/runs/${encodeURIComponent(runId)}`);}
+  catch(error){if(String(error).includes('404') && useView.getState().runId===runId){
+    useView.getState().set({runId:null,run:null});return;}throw error;}
+  const state=useView.getState();if(state.runId===runId){
+    if(run.projectId!==state.projectId)state.set({runId:null,run:null});
+    else state.set({run});}};
 const loadInspection = async (runId: string) => {const inspection=await request<Inspection>(`/api/runs/${encodeURIComponent(runId)}/inspection`);
   if(useView.getState().runId===runId)useView.getState().set({inspection});};
 const loadArtifacts = async (projectId: string) => {const artifacts=await request<Artifact[]>(`/api/projects/${encodeURIComponent(projectId)}/artifacts`);
@@ -111,14 +124,16 @@ function useConnection() {
         useView.getState().set({ connected: false });
         window.setTimeout(() => { if (!closed) void start(); }, 1000); } };
     };
-    void start().catch(error => useView.getState().set({ error: String(error) }));
+    void start().catch(error => {if(!closed && useView.getState().projectId===projectId)
+      useView.getState().set({ error: String(error) });});
     return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
   }, [projectId]);
   useEffect(() => { useView.getState().set({selectedInvocationId:null}); if (runId) {
     void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
-      .catch(error => useView.getState().set({ error: String(error) }));
+      .catch(error => {if(useView.getState().runId===runId)useView.getState().set({ error: String(error) });});
   } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
-  useEffect(()=>{if(conversationId) void loadConversation(conversationId).catch(error=>useView.getState().set({error:String(error)}));
+  useEffect(()=>{if(conversationId) void loadConversation(conversationId).catch(error=>{
+    if(useView.getState().conversationId===conversationId)useView.getState().set({error:String(error)});});
     else useView.getState().set({conversation:null});},[conversationId]);
 }
 

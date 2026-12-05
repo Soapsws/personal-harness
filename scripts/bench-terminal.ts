@@ -31,7 +31,7 @@ try {
   const started = performance.now();
   const done = new Promise<void>((resolve,reject) => {
     const timeout = setTimeout(()=>reject(new Error(`event stream stopped at ${latencies.length}/${count}`)),30_000);
-    stream.on('message', data => {
+    stream.on('message', (data:Buffer) => {
       const event = JSON.parse(data.toString());
       if (event.type !== 'benchmark.event') return;
       latencies.push(performance.now()-event.payload.emittedAt);
