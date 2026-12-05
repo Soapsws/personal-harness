@@ -96,6 +96,61 @@ test('Mode 3 pauses when blind search has no new evidence, without claiming succ
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 3 resumes answered blind search on the same task with preserved energy and a fresh isolation canary', async () => {
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5, maxNovelPassesPerRound: 5 } });
+  let store = new Store(f.config), canaryChecks = 0;
+  try {
+    const project = store.registerProject(f.repo);
+    const paused = await new Mode3Controller(store, new MockBackend(), runner, () => { canaryChecks++; })
+      .run(project, 'Set correct value', 'resume-search');
+    const taskId = paused.tasks[0].id;
+    assert.equal(paused.tasks[0].state, 'AWAITING_USER');
+    const beforeEnergy = (store.db.prepare('SELECT SUM(delta) AS n FROM energy_events WHERE task_id=?').get(taskId) as any).n;
+    assert.equal(beforeEnergy, 3);
+    const request = store.db.prepare('SELECT id FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(taskId) as { id: string };
+    store.answerUser(request.id, 'Continue with fresh baseline-only cases.');
+    store.close(); store = new Store(f.config);
+    const extra = (id: string): AdversarialTest => ({ ...tests[0], id, objectiveId: id,
+      source: `test(${JSON.stringify(id)},()=>{})` });
+    class ResumedBackend extends MockBackend {
+      override async authorTests({ baselinePath, priorOutcomes }: { baselinePath: string; priorOutcomes: TestOutcome[] }) {
+        this.roles.push('adversary'); this.authored++;
+        this.blindSawOld = readFileSync(join(baselinePath, 'value.txt'), 'utf8') === 'old\n';
+        if (this.authored === 1) assert.ok(priorOutcomes.length >= 2, `restored ${priorOutcomes.length} prior outcomes`);
+        return this.authored === 1 ? [extra('new-a'), extra('new-b')] : [extra('new-c')];
+      }
+    }
+    const backend = new ResumedBackend();
+    const resumed = await new Mode3Controller(store, backend, runner, () => { canaryChecks++; }).resume(paused.id);
+    assert.equal(resumed.tasks[0].state, 'SATISFIED', JSON.stringify({ reason: resumed.tasks[0].reasonCode,
+      energy: (store.db.prepare('SELECT SUM(delta) AS n FROM energy_events WHERE task_id=?').get(taskId) as any).n,
+      authored: backend.authored }));
+    assert.equal(resumed.tasks[0].id, taskId);
+    assert.equal(canaryChecks, 2);
+    assert.equal(backend.blindSawOld, true);
+    assert.equal((store.db.prepare('SELECT SUM(delta) AS n FROM energy_events WHERE task_id=?').get(taskId) as any).n, 0);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM mode3_tests WHERE task_id=?').get(taskId) as any).n, 5);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 3 search resume requires the latest answer and passing isolation', async () => {
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 } }); const store = new Store(f.config);
+  try {
+    const project = store.registerProject(f.repo);
+    const paused = await new Mode3Controller(store, new MockBackend(), runner, () => {})
+      .run(project, 'Set correct value', 'resume-gates');
+    const request = store.db.prepare('SELECT id FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(paused.tasks[0].id) as { id: string };
+    await assert.rejects(new Mode3Controller(store, new MockBackend(), runner, () => {}).resume(paused.id), /answer/);
+    store.answerUser(request.id, 'Continue');
+    await assert.rejects(new Mode3Controller(store, new MockBackend(), runner, () => {
+      throw new Error('canary denied');
+    }).resume(paused.id), /canary denied/);
+    assert.equal(store.run(paused.id).tasks[0].state, 'AWAITING_USER');
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 3 round budget stops search even when review passed', async () => {
   const f = fixture({ mode3MaxRounds: 1, mode3Energy: { ...fixtureEnergy(), initial: 5 } }); const store = new Store(f.config);
   try {
