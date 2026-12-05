@@ -1,0 +1,458 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { candidateFingerprint, validateWorkerReport } from './mode1.ts';
+import { EnergyLedger } from './mode3-energy.ts';
+import { blindProfile, checkBlindCanary, exportCommit, SandboxedTestRunner } from './mode3-isolation.ts';
+import { validateCheckpointReview, validatePlan, validateQuestions, validateTests,
+  type AdversarialTest, type CheckpointPlan, type CheckpointReview, type Mode3Backend,
+  type Mode3Context, type TestOutcome, type TestRunner } from './mode3.ts';
+import { chooseMode, validateDecision, type Mode } from './router.ts';
+import { Store } from './store.ts';
+import { WorkspaceManager } from './workspace.ts';
+
+const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
+const now = () => new Date().toISOString();
+class Mode3BudgetError extends Error {}
+export type Mode3StagnationAdvice = (evidence: { taskId: string; loopKind: string; energy: number;
+  openDefectIds: string[]; noProgressCount: number; remainingContinuations: number;
+  recentOutcomes: TestOutcome[] }) => Promise<{ action: 'continue'; guidance: string } | { action: 'pause' }>;
+
+export class Mode3Controller {
+  readonly store: Store; readonly backend: Mode3Backend; readonly runner: TestRunner | null;
+  private readonly workspaces: WorkspaceManager;
+  private readonly isolationProbe: typeof checkBlindCanary;
+  private baselinePath: string | null = null;
+  constructor(store: Store, backend: Mode3Backend, runner: TestRunner | null = null,
+    isolationProbe: typeof checkBlindCanary = checkBlindCanary) {
+    this.store = store; this.backend = backend; this.runner = runner; this.isolationProbe = isolationProbe;
+    this.workspaces = new WorkspaceManager(store.config.dataDir);
+  }
+  private telemetry(projectId: string, runId: string, taskId: string, invocationId: string, role: string, result: unknown) {
+    const sample = this.backend.drainTelemetry?.(); if (!sample) return;
+    const sessionId = this.backend.sessionForRole?.(role, result) ?? sample.sessionId;
+    if (sessionId) this.store.setInvocationSession(invocationId, sessionId);
+    const counts: Record<string, number> = {};
+    for (const event of sample.events) {
+      if (event.method === 'item/agentMessage/delta' || event.method === 'mcpServer/startupStatus/updated')
+        counts[event.method] = (counts[event.method] ?? 0) + 1;
+      else this.store.appendEvent(projectId, runId, taskId, 'backend.event', 'codex', event);
+    }
+    if (Object.keys(counts).length) this.store.appendEvent(projectId, runId, taskId, 'backend.event_counts', 'codex', counts);
+    for (const tokens of sample.tokenSamples) this.store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
+  }
+  private async invoke<T>(taskId: string, role: string, action: () => Promise<T>, projectId: string, runId: string): Promise<{ result: T; invocationId: string }> {
+    const id = this.store.recordInvocation(taskId, role, 'mode3', 'running');
+    let finished = false;
+    try {
+      const result = await action();
+      this.telemetry(projectId, runId, taskId, id, role, result);
+      const status = result && typeof result === 'object' && 'turnStatus' in result ?
+        (result as { turnStatus: string }).turnStatus : 'completed';
+      if (!['completed','failed','interrupted'].includes(status)) throw new Error('invalid Mode 3 turn status');
+      this.store.finishInvocation(id, status); finished = true;
+      if (status !== 'completed') throw new Error(`Mode 3 ${role} turn ${status}`);
+      return { result, invocationId: id };
+    } catch (error) {
+      if (!finished) { this.telemetry(projectId, runId, taskId, id, role, null); this.store.finishInvocation(id, 'failed'); }
+      throw error;
+    }
+  }
+  private commitCandidate(path: string, taskId: string, ordinal: number, round: number) {
+    const fingerprint = candidateFingerprint(path);
+    if (!fingerprint.hasChanges) {
+      const commit = git(path, 'rev-parse', 'HEAD');
+      this.store.setCandidateCommit(taskId, commit);
+      this.store.checkpoint(taskId, 'mode3_candidate_unchanged', { ordinal, round, commit, fingerprint });
+      return commit;
+    }
+    this.store.checkpoint(taskId, 'mode3_candidate_pending', { ordinal, round, fingerprint });
+    git(path, 'add', '-A');
+    git(path, '-c', 'user.name=Personal Harness', '-c', 'user.email=personal-harness@local.invalid',
+      'commit', '-qm', `Mode 3 checkpoint ${ordinal} round ${round}`);
+    const commit = git(path, 'rev-parse', 'HEAD');
+    if (git(path, 'status', '--porcelain')) throw new Error('candidate worktree is not clean');
+    this.store.setCandidateCommit(taskId, commit);
+    this.store.checkpoint(taskId, 'mode3_candidate', { ordinal, round, commit, fingerprint });
+    return commit;
+  }
+  private registerTests(taskId: string, tests: AdversarialTest[], artifactPath: string) {
+    const existingCount = (this.store.db.prepare('SELECT COUNT(*) AS n FROM mode3_tests WHERE task_id=?').get(taskId) as any).n as number;
+    const novelCount = tests.filter(test => !this.store.db.prepare('SELECT 1 FROM mode3_tests WHERE task_id=? AND test_id=?')
+      .get(taskId, test.id)).length;
+    if (existingCount + novelCount > this.store.config.mode3MaxTests) throw new Mode3BudgetError('Mode 3 test-count budget exhausted');
+    for (const test of tests) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(test.id)) throw new Error('adversarial test ID must be filename-safe');
+      const hash = createHash('sha256').update(test.source).digest('hex');
+      const path = join(artifactPath, `${test.id}-${hash}.test.mjs`);
+      const previous = this.store.db.prepare('SELECT source_hash FROM mode3_tests WHERE task_id=? AND test_id=?').get(taskId, test.id) as any;
+      if (previous) { if (previous.source_hash !== hash) throw new Error('adversarial test ID changed source'); continue; }
+      writeFileSync(path, test.source, { flag: 'wx' });
+      this.store.db.prepare('INSERT INTO mode3_tests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(taskId, test.id, test.kind, test.objectiveId, test.noveltyCategory, test.targetScope, hash, path, test.regressionDefectId);
+      const task = this.store.task(taskId), run = this.store.run(task.runId);
+      this.store.appendEvent(run.projectId, task.runId, taskId, 'adversarial.test_authored', 'engine',
+        { testId: test.id, kind: test.kind, objectiveId: test.objectiveId, targetScope: test.targetScope, sourceHash: hash });
+    }
+  }
+  private allTests(taskId: string): AdversarialTest[] {
+    return (this.store.db.prepare(`SELECT * FROM mode3_tests t WHERE task_id=? AND NOT EXISTS
+      (SELECT 1 FROM mode3_invalid_tests i WHERE i.task_id=t.task_id AND i.test_id=t.test_id) ORDER BY rowid`).all(taskId) as any[])
+      .map(row => ({ id: row.test_id, kind: row.kind, objectiveId: row.objective_id,
+        noveltyCategory: row.novelty_category, targetScope: row.target_scope,
+        source: requireText(row.source_path), regressionDefectId: row.regression_defect_id }));
+  }
+  private async runTests(taskId: string, workspace: string, commit: string, tests: AdversarialTest[],
+    checkpoint: CheckpointPlan, final: boolean, runId: string, round: number | string): Promise<TestOutcome[]> {
+    const root = join(this.store.config.dataDir, 'mode3-test-workspaces', runId, String(round)); mkdirSync(root, { recursive: true });
+    const snapshot = join(root, 'candidate');
+    exportCommit(workspace, commit, snapshot);
+    const results: TestOutcome[] = [];
+    const runner = this.runner ?? new SandboxedTestRunner(
+      [this.store.projectPath(this.store.run(this.store.task(taskId).runId).projectId), this.store.config.dataDir], this.baselinePath);
+    for (const test of tests) {
+      const applicable = final || checkpoint.verificationScope.includes(test.targetScope);
+      const runCount = (this.store.db.prepare("SELECT COUNT(*) AS n FROM mode3_test_runs WHERE task_id=? AND outcome!='deferred'")
+        .get(taskId) as any).n as number;
+      if (applicable && runCount >= this.store.config.mode3MaxTestRuns)
+        throw new Mode3BudgetError('Mode 3 test-execution budget exhausted');
+      const result = applicable ? await runner.run(snapshot, test, join(root, 'runs')) :
+        { testId: test.id, kind: test.kind, outcome: 'deferred' as const, summary: 'target scope not ready' };
+      results.push(result);
+      this.store.db.prepare('INSERT INTO mode3_test_runs VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), taskId, test.id, commit, result.outcome, JSON.stringify(result), now());
+    }
+    return results;
+  }
+  private recordReview(taskId: string, checkpoint: CheckpointPlan, commit: string, invocationId: string,
+    review: CheckpointReview, outcomes: TestOutcome[], ledger: EnergyLedger) {
+    const invalid = new Set<string>();
+    for (const item of review.invalidTests ?? []) {
+      const outcome = outcomes.find(o => o.testId === item.testId);
+      if (outcome?.outcome === 'deferred') continue;
+      if (invalid.has(item.testId) || !outcome || !['fail','error'].includes(outcome.outcome))
+        throw new Error('invalid test adjudication must identify one failing current test');
+      invalid.add(item.testId);
+      this.store.db.prepare('INSERT OR IGNORE INTO mode3_invalid_tests VALUES (?, ?, ?, ?, ?)')
+        .run(taskId, item.testId, invocationId, item.reason, now());
+    }
+    const priorOpen = this.store.db.prepare("SELECT evidence_json FROM review_findings WHERE task_id=? AND status='open'").all(taskId) as any[];
+    const prior = priorOpen.map(row => JSON.parse(row.evidence_json) as CheckpointReview['findings'][number]);
+    for (const id of review.resolvedFindingIds) {
+      const priorFinding = prior.find(f => f.id === id);
+      if (!priorFinding) throw new Error(`unknown open Mode 3 finding ${id}`);
+      if (priorFinding.testId && !outcomes.some(o => o.testId === priorFinding.testId && o.outcome === 'pass'))
+        throw new Error(`finding ${id} lacks a passing regression recheck`);
+      const row = this.store.db.prepare("UPDATE review_findings SET status='resolved' WHERE task_id=? AND id=? AND status='open'")
+        .run(taskId, `${taskId}:${id}`);
+      if (row.changes !== 1) throw new Error(`unknown open Mode 3 finding ${id}`);
+    }
+    for (const finding of review.findings) this.store.db.prepare(`INSERT INTO review_findings VALUES (?, ?, 'open', ?)
+      ON CONFLICT(id) DO UPDATE SET status='open', evidence_json=excluded.evidence_json`)
+      .run(`${taskId}:${finding.id}`, taskId, JSON.stringify(finding));
+    const passed = new Set(outcomes.filter(o => o.outcome === 'pass').map(o => o.testId));
+    const failed = new Set(outcomes.filter(o => o.outcome === 'fail').map(o => o.testId));
+    let progress = invalid.size > 0 || review.findings.some(f => !prior.some(p => p.id === f.id)) || review.resolvedFindingIds.length > 0;
+    for (const finding of review.findings) {
+      if (!finding.testId || !failed.has(finding.testId)) continue;
+      if (invalid.has(finding.testId)) throw new Error('invalid test cannot confirm a product defect');
+      const existing = this.store.db.prepare('SELECT status FROM mode3_defects WHERE task_id=? AND id=?').get(taskId, finding.id) as any;
+      const delta = existing?.status === 'resolved'
+        ? ledger.reopen({ id: finding.id, candidateCommit: commit, testId: finding.testId, reviewerInvocationId: invocationId })
+        : ledger.confirmDefect({ id: finding.id, severity: finding.severity, evidence: finding.evidence,
+          testId: finding.testId, candidateCommit: commit, reviewerInvocationId: invocationId });
+      if (delta > 0) progress = true;
+    }
+    for (const id of review.resolvedFindingIds) {
+      const priorFinding = prior.find(f => f.id === id);
+      if (!priorFinding?.testId || !passed.has(priorFinding.testId)) continue;
+      if (ledger.verifyResolution({ id, candidateCommit: commit, testId: priorFinding.testId, reviewerInvocationId: invocationId }) < 0) progress = true;
+    }
+    for (const outcome of outcomes) if (outcome.outcome === 'pass') {
+      if (ledger.creditNovelPass({ testId: outcome.testId, candidateCommit: commit }) < 0) progress = true;
+    }
+    const open = this.store.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
+    const effectiveApproved = review.approved && !open.n && review.findings.length === 0 &&
+      review.checks.every(c => c.outcome === 'pass') &&
+      outcomes.every(o => o.outcome === 'pass' || o.outcome === 'deferred' || invalid.has(o.testId));
+      this.store.db.prepare('INSERT OR REPLACE INTO mode3_checkpoints VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(taskId, checkpoint.ordinal, commit, invocationId, effectiveApproved ? 1 : 0, JSON.stringify({ review, outcomes }), now());
+    const task = this.store.task(taskId), run = this.store.run(task.runId);
+    this.store.appendEvent(run.projectId, task.runId, taskId, 'mode3.review_completed', 'engine',
+      { ordinal: checkpoint.ordinal, commit, approved: effectiveApproved, openFindings: open.n, energy: ledger.current() });
+    return { approved: effectiveApproved, progress, open: open.n as number };
+  }
+  private finalCoverageSatisfied(taskId: string, commit: string) {
+    const rows = this.store.db.prepare(`SELECT t.kind,r.outcome FROM mode3_test_runs r JOIN mode3_tests t
+      ON t.task_id=r.task_id AND t.test_id=r.test_id WHERE r.task_id=? AND r.candidate_commit=?
+      AND NOT EXISTS (SELECT 1 FROM mode3_invalid_tests i WHERE i.task_id=r.task_id AND i.test_id=r.test_id)`)
+      .all(taskId, commit) as Array<{ kind: string; outcome: string }>;
+    return rows.some(r => r.kind === 'unit' && r.outcome === 'pass') &&
+      rows.some(r => r.kind === 'system' && r.outcome === 'pass') && !rows.some(r => r.outcome === 'fail' || r.outcome === 'error');
+  }
+  private openReviewFindings(taskId: string): CheckpointReview['findings'] {
+    return (this.store.db.prepare("SELECT evidence_json FROM review_findings WHERE task_id=? AND status='open'").all(taskId) as any[])
+      .map(row => JSON.parse(row.evidence_json));
+  }
+  private async revalidateEarlier(input: { taskId: string; projectId: string; runId: string; context: Mode3Context;
+    checkpoints: CheckpointPlan[]; throughOrdinal: number; candidateCommit: string; snapshotPath: string;
+    workspacePath: string; ledger: EnergyLedger; round: number; findings: CheckpointReview['findings'] }) {
+    let findings = input.findings;
+    for (const checkpoint of input.checkpoints.filter(c => c.ordinal < input.throughOrdinal)) {
+      const already = this.store.db.prepare(`SELECT 1 FROM mode3_checkpoints WHERE task_id=? AND ordinal=?
+        AND candidate_commit=? AND approved=1`).get(input.taskId, checkpoint.ordinal, input.candidateCommit);
+      if (already) continue;
+      const outcomes = await this.runTests(input.taskId, input.workspacePath, input.candidateCommit,
+        this.allTests(input.taskId), checkpoint, false, input.runId, `${input.round}-recheck-${checkpoint.ordinal}`);
+      const result = await this.invoke(input.taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...input.context,
+        snapshotPath: input.snapshotPath, candidateCommit: input.candidateCommit, checkpoint,
+        tests: this.allTests(input.taskId), outcomes, previousFindings: findings, round: input.round }),
+        input.projectId, input.runId);
+      const review = validateCheckpointReview(result.result, input.candidateCommit);
+      const verdict = this.recordReview(input.taskId, checkpoint, input.candidateCommit, result.invocationId,
+        review, outcomes, input.ledger);
+      findings = this.openReviewFindings(input.taskId);
+      if (!verdict.approved) return { approved: false, findings, progress: verdict.progress };
+    }
+    return { approved: true, findings, progress: true };
+  }
+  private async stagnationGuidance(taskId: string, loopKind: string, ledger: EnergyLedger,
+    outcomes: TestOutcome[], onStagnation?: Mode3StagnationAdvice) {
+    const counter = this.store.counter(taskId, loopKind);
+    const remaining = this.store.config.maxStagnationContinuations - counter.continuationCount;
+    const advice = remaining > 0 ? await onStagnation?.({ taskId, loopKind, energy: ledger.current(),
+      openDefectIds: ledger.openDefects().map(d => d.id as string), noProgressCount: counter.noProgressCount,
+      remainingContinuations: remaining, recentOutcomes: outcomes }) : undefined;
+    if (advice?.action !== 'continue' || !advice.guidance.trim()) return null;
+    this.store.grantContinuation(taskId, loopKind);
+    return advice.guidance;
+  }
+  async run(projectId: string, request: string, key: string, ownerOverride?: Mode,
+    onStagnation?: Mode3StagnationAdvice) {
+    const created = this.store.createRun(projectId, request, key, 'mode3');
+    if (created.reused) return this.store.run(created.runId);
+    const { runId, taskId } = created;
+    try {
+      this.store.transition(taskId, 'CREATED', 'ROUTING');
+      const contextInvocation = await this.invoke(taskId, 'context', () => this.backend.classify({ taskId, request,
+        projectPath: this.store.projectPath(projectId), artifactCatalog: this.store.artifactCatalog(projectId) }), projectId, runId);
+      const decision = validateDecision(contextInvocation.result, taskId, ref => this.store.validArtifact(projectId, ref));
+      if (decision.dependencies.length) throw new Error('root Mode 3 routing cannot declare dependencies');
+      const selection = chooseMode(decision, { version: 'pilot-v1', margin: this.store.config.routingMargin }, ownerOverride);
+      this.store.saveRouting(taskId, decision, selection, ownerOverride ?? null);
+      this.store.transition(taskId, 'ROUTING', 'READY');
+      if (selection.selectedMode !== 3) {
+        this.store.requestUser(taskId, `Selected Mode ${selection.selectedMode}; Mode 3 entry point cannot transfer an active task.`);
+        this.store.transition(taskId, 'READY', 'AWAITING_USER', 'mode_not_implemented');
+        return this.store.run(runId);
+      }
+      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId);
+      this.store.setWorkspace(taskId, workspace.path);
+      const blindRoot = join(this.store.config.dataDir, 'blind', runId);
+      const baselinePath = join(blindRoot, 'baseline'), artifactPath = join(blindRoot, 'tests');
+      mkdirSync(artifactPath, { recursive: true });
+      exportCommit(this.store.projectPath(projectId), workspace.baseCommit, baselinePath);
+      this.baselinePath = baselinePath;
+      const profilePath = join(blindRoot, 'blind.sb');
+      writeFileSync(profilePath, blindProfile(this.store.projectPath(projectId), this.store.config.dataDir, baselinePath, artifactPath));
+      const candidateCanary = join(workspace.path, '.mode3-blind-canary');
+      const allowedCanary = join(artifactPath, '.mode3-allowed-canary');
+      writeFileSync(candidateCanary, randomUUID()); writeFileSync(allowedCanary, 'baseline-visible');
+      try { this.isolationProbe(profilePath, candidateCanary, allowedCanary); }
+      catch (error) {
+        unlinkSync(candidateCanary);
+        this.store.requestUser(taskId, `Mode 3 blind read isolation unavailable: ${String(error)}`);
+        this.store.transition(taskId, 'READY', 'AWAITING_USER', 'isolation_unavailable');
+        return this.store.run(runId);
+      }
+      unlinkSync(candidateCanary);
+      this.store.checkpoint(taskId, 'mode3_baseline_sealed', { baselineCommit: workspace.baseCommit, baselinePath, isolation: 'sandbox-exec-canary-passed' });
+      this.store.transition(taskId, 'READY', 'RUNNING', 'started');
+      this.store.checkpoint(taskId, 'mode3_loop_policy', { version: 'pilot-v1',
+        noProgressThreshold: this.store.config.noProgressThreshold,
+        maxStagnationContinuations: this.store.config.maxStagnationContinuations,
+        maxRounds: this.store.config.mode3MaxRounds, maxTests: this.store.config.mode3MaxTests,
+        maxTestRuns: this.store.config.mode3MaxTestRuns });
+      const context: Mode3Context = { taskId, request, acceptanceCriteria: decision.acceptanceCriteria, artifactRefs: decision.artifactRefs };
+      const ledger = new EnergyLedger(this.store, taskId); ledger.initialize(this.store.config.mode3Energy);
+      let workerGuidance: string | null = null, adversaryGuidance: string | null = null;
+      const author = (round: number, priorOutcomes: TestOutcome[], guidance: string | null) => this.invoke(taskId, 'adversary',
+        () => this.backend.authorTests({ ...context, baselinePath, artifactPath, isolationProfilePath: profilePath,
+          round, priorOutcomes, energy: ledger.current(), continuationGuidance: guidance }), projectId, runId);
+      const initialTestsPromise = author(1, [], null).then(value => ({ value }), error => ({ error }));
+      const questionsResult = await this.invoke(taskId, 'worker', () => this.backend.questions({ ...context, workspacePath: workspace.path }), projectId, runId);
+      const questions = validateQuestions(questionsResult.result);
+      const exploration = await Promise.all(questions.map(async question => {
+        const result = await this.invoke(taskId, 'explorer', () => this.backend.explore({ ...context, question, baselinePath }), projectId, runId);
+        if (result.result.id !== question.id || !result.result.answer.trim() || !result.result.provenance.length)
+          throw new Error('explorer result lacks matching ID, answer or provenance');
+        return result.result;
+      }));
+      this.store.checkpoint(taskId, 'mode3_exploration', { questions, exploration });
+      const planResult = await this.invoke(taskId, 'worker', () => this.backend.plan({ ...context, workspacePath: workspace.path, exploration }), projectId, runId);
+      const plan = validatePlan(planResult.result);
+      this.store.db.prepare('INSERT INTO mode3_plans VALUES (?, ?, ?, ?)')
+        .run(taskId, workspace.baseCommit, JSON.stringify(plan), now());
+      this.store.checkpoint(taskId, 'mode3_plan', { plan });
+      const initialTestsResult = await initialTestsPromise;
+      if ('error' in initialTestsResult) throw initialTestsResult.error;
+      const initialTests = validateTests(initialTestsResult.value.result);
+      this.registerTests(taskId, initialTests, artifactPath);
+      let round = 0, priorOutcomes: TestOutcome[] = [], lastReviewFindings: CheckpointReview['findings'] = [];
+      for (const checkpoint of plan.checkpoints) {
+        let approved = false;
+        while (!approved) {
+          round++;
+          if (round > this.store.config.mode3MaxRounds) return this.pause(taskId, runId, 'budget_exhausted', 'Mode 3 round budget exhausted');
+          const workerResult = await this.invoke(taskId, 'worker', () => this.backend.implementCheckpoint({ ...context,
+            workspacePath: workspace.path, checkpoint, exploration, findings: lastReviewFindings, round,
+            continuationGuidance: workerGuidance }), projectId, runId);
+          workerGuidance = null;
+          const worker = validateWorkerReport(workerResult.result);
+          if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length)
+            return this.pause(taskId, runId, 'worker_blocked', 'Mode 3 worker could not complete checkpoint');
+          const commit = this.commitCandidate(workspace.path, taskId, checkpoint.ordinal, round);
+          this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+          const final = checkpoint === plan.checkpoints.at(-1);
+          const outcomes = await this.runTests(taskId, workspace.path, commit, this.allTests(taskId), checkpoint, final, runId, round);
+          priorOutcomes = outcomes;
+          const snapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
+          mkdirSync(join(this.store.config.dataDir, 'mode3-review-snapshots', runId), { recursive: true });
+          git(workspace.path, 'worktree', 'add', '--detach', snapshot, commit);
+          const reviewerResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
+            snapshotPath: snapshot, candidateCommit: commit, checkpoint, tests: this.allTests(taskId), outcomes,
+            previousFindings: lastReviewFindings, round }), projectId, runId);
+          const review = validateCheckpointReview(reviewerResult.result, commit);
+          if (review.turnStatus !== 'completed') throw new Error('reviewer did not complete');
+          const verdict = this.recordReview(taskId, checkpoint, commit, reviewerResult.invocationId, review, outcomes, ledger);
+          const invalidIds = new Set((review.invalidTests ?? [])
+            .filter(t => outcomes.some(o => o.testId === t.testId && ['fail','error'].includes(o.outcome))).map(t => t.testId));
+          priorOutcomes = outcomes.map(o => invalidIds.has(o.testId) ?
+            { ...o, outcome: 'invalid' as const, summary: 'independent reviewer invalidated the test expectation' } : o);
+          lastReviewFindings = this.openReviewFindings(taskId);
+          approved = verdict.approved;
+          let progress = verdict.progress;
+          if (approved && checkpoint.ordinal > 1) {
+            const rechecked = await this.revalidateEarlier({ taskId, projectId, runId, context,
+              checkpoints: plan.checkpoints, throughOrdinal: checkpoint.ordinal, candidateCommit: commit,
+              snapshotPath: snapshot, workspacePath: workspace.path, ledger, round, findings: lastReviewFindings });
+            approved = rechecked.approved; lastReviewFindings = rechecked.findings; progress ||= rechecked.progress;
+          }
+          if (!approved) {
+            const counter = this.store.incrementCounter(taskId, `checkpoint-${checkpoint.ordinal}`, progress,
+              progress ? null : 'no_progress');
+            if (counter.noProgressCount >= this.store.config.noProgressThreshold)
+              workerGuidance = await this.stagnationGuidance(taskId, `checkpoint-${checkpoint.ordinal}`, ledger, outcomes, onStagnation);
+            if (counter.noProgressCount >= this.store.config.noProgressThreshold && !workerGuidance)
+              return this.pause(taskId, runId, 'verification_stalled', 'Checkpoint review repeated without new evidence');
+            this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
+          }
+        }
+        this.store.checkpoint(taskId, 'mode3_checkpoint_accepted', { ordinal: checkpoint.ordinal, candidateCommit: this.store.task(taskId).candidateCommit });
+        if (checkpoint !== plan.checkpoints.at(-1)) this.store.transition(taskId, 'VERIFYING', 'RUNNING');
+      }
+      const finalCheckpoint = plan.checkpoints.at(-1)!;
+      while (ledger.current() >= ledger.policy().exhaustedBelow || ledger.openDefects().length ||
+        !this.finalCoverageSatisfied(taskId, this.store.task(taskId).candidateCommit!)) {
+        round++;
+        if (round > this.store.config.mode3MaxRounds) return this.pause(taskId, runId, 'budget_exhausted', 'Mode 3 search budget exhausted');
+        const nextTests = validateTests((await author(round, priorOutcomes, adversaryGuidance)).result);
+        adversaryGuidance = null;
+        const priorCount = this.allTests(taskId).length;
+        this.registerTests(taskId, nextTests, artifactPath);
+        if (this.allTests(taskId).length === priorCount) {
+          this.store.incrementCounter(taskId, 'adversarial', false, 'no_progress');
+          adversaryGuidance = await this.stagnationGuidance(taskId, 'adversarial', ledger, priorOutcomes, onStagnation);
+          if (!adversaryGuidance)
+            return this.pause(taskId, runId, 'verification_stalled', 'Blind tester produced no new tests while energy remained');
+          continue;
+        }
+        const commit = this.store.task(taskId).candidateCommit!;
+        const outcomes = await this.runTests(taskId, workspace.path, commit, nextTests, finalCheckpoint, true, runId, round);
+        priorOutcomes = outcomes;
+        const snapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
+        git(workspace.path, 'worktree', 'add', '--detach', snapshot, commit);
+        const reviewerResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
+          snapshotPath: snapshot, candidateCommit: commit, checkpoint: finalCheckpoint, tests: nextTests, outcomes,
+          previousFindings: lastReviewFindings, round }), projectId, runId);
+        const review = validateCheckpointReview(reviewerResult.result, commit);
+        const verdict = this.recordReview(taskId, finalCheckpoint, commit, reviewerResult.invocationId, review, outcomes, ledger);
+        const invalidIds = new Set((review.invalidTests ?? [])
+          .filter(t => outcomes.some(o => o.testId === t.testId && ['fail','error'].includes(o.outcome))).map(t => t.testId));
+        priorOutcomes = outcomes.map(o => invalidIds.has(o.testId) ?
+          { ...o, outcome: 'invalid' as const, summary: 'independent reviewer invalidated the test expectation' } : o);
+        lastReviewFindings = this.openReviewFindings(taskId);
+        const counter = this.store.incrementCounter(taskId, 'adversarial', verdict.progress, verdict.progress ? null : 'no_progress');
+        if (!verdict.approved) {
+          this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
+          let repaired = false;
+          while (!repaired) {
+            round++;
+            if (round > this.store.config.mode3MaxRounds) return this.pause(taskId, runId, 'budget_exhausted', 'Mode 3 repair budget exhausted');
+            const workerResult = await this.invoke(taskId, 'worker', () => this.backend.implementCheckpoint({ ...context,
+              workspacePath: workspace.path, checkpoint: finalCheckpoint, exploration, findings: lastReviewFindings, round,
+              continuationGuidance: workerGuidance }), projectId, runId);
+            workerGuidance = null;
+            const worker = validateWorkerReport(workerResult.result);
+            if (worker.turnStatus !== 'completed' || !worker.complete || !worker.satisfactory || worker.blocker !== null || !worker.checks.length)
+              return this.pause(taskId, runId, 'worker_blocked', 'Mode 3 worker could not repair adversarial finding');
+            const repairedCommit = this.commitCandidate(workspace.path, taskId, finalCheckpoint.ordinal, round);
+            this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+            const repairedOutcomes = await this.runTests(taskId, workspace.path, repairedCommit, this.allTests(taskId), finalCheckpoint, true, runId, round);
+            priorOutcomes = repairedOutcomes;
+            const repairedSnapshot = join(this.store.config.dataDir, 'mode3-review-snapshots', runId, String(round));
+            git(workspace.path, 'worktree', 'add', '--detach', repairedSnapshot, repairedCommit);
+            const repairedReviewResult = await this.invoke(taskId, 'reviewer', () => this.backend.reviewCheckpoint({ ...context,
+              snapshotPath: repairedSnapshot, candidateCommit: repairedCommit, checkpoint: finalCheckpoint,
+              tests: this.allTests(taskId), outcomes: repairedOutcomes, previousFindings: lastReviewFindings, round }), projectId, runId);
+            const repairedReview = validateCheckpointReview(repairedReviewResult.result, repairedCommit);
+            const repairedVerdict = this.recordReview(taskId, finalCheckpoint, repairedCommit,
+              repairedReviewResult.invocationId, repairedReview, repairedOutcomes, ledger);
+            lastReviewFindings = this.openReviewFindings(taskId);
+            repaired = repairedVerdict.approved;
+            let repairProgress = repairedVerdict.progress;
+            if (repaired && finalCheckpoint.ordinal > 1) {
+              const rechecked = await this.revalidateEarlier({ taskId, projectId, runId, context,
+                checkpoints: plan.checkpoints, throughOrdinal: finalCheckpoint.ordinal,
+                candidateCommit: repairedCommit, snapshotPath: repairedSnapshot, workspacePath: workspace.path,
+                ledger, round, findings: lastReviewFindings });
+              repaired = rechecked.approved; lastReviewFindings = rechecked.findings; repairProgress ||= rechecked.progress;
+            }
+            if (!repaired) {
+              const repairCounter = this.store.incrementCounter(taskId, 'adversarial-repair', repairProgress,
+                repairProgress ? null : 'no_progress');
+              if (repairCounter.noProgressCount >= this.store.config.noProgressThreshold)
+                workerGuidance = await this.stagnationGuidance(taskId, 'adversarial-repair', ledger, repairedOutcomes, onStagnation);
+              if (repairCounter.noProgressCount >= this.store.config.noProgressThreshold && !workerGuidance)
+                return this.pause(taskId, runId, 'verification_stalled', 'Adversarial repair repeated without new evidence');
+              this.store.transition(taskId, 'VERIFYING', 'RUNNING', 'review_rejected');
+            }
+          }
+        }
+        if (counter.noProgressCount >= this.store.config.noProgressThreshold && ledger.current() >= ledger.policy().exhaustedBelow) {
+          adversaryGuidance = await this.stagnationGuidance(taskId, 'adversarial', ledger, priorOutcomes, onStagnation);
+          if (!adversaryGuidance)
+            return this.pause(taskId, runId, 'verification_stalled', 'Repeated adversarial rounds yielded no useful evidence');
+        }
+      }
+      this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode3_completed');
+      return this.store.run(runId);
+    } catch (error) {
+      if (error instanceof Mode3BudgetError) return this.pause(taskId, runId, 'budget_exhausted', error.message);
+      const state = this.store.task(taskId).state;
+      if (['CREATED','ROUTING','READY','RUNNING','VERIFYING'].includes(state))
+        this.store.transition(taskId, state, 'FAILED', 'invalid_result');
+      this.store.appendEvent(projectId, runId, taskId, 'run.error', 'engine', { message: String(error) });
+      throw error;
+    }
+  }
+  private pause(taskId: string, runId: string, reason: 'budget_exhausted' | 'verification_stalled' | 'worker_blocked', message: string) {
+    this.store.requestUser(taskId, message);
+    const state = this.store.task(taskId).state;
+    this.store.transition(taskId, state, 'AWAITING_USER', reason);
+    return this.store.run(runId);
+  }
+}
+
+function requireText(path: string) { return execFileSync('cat', [path], { encoding: 'utf8' }); }

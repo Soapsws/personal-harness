@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 3) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 5) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -95,6 +95,52 @@ export class Store {
       PRAGMA user_version = 3;
     `);
     }
+    if (version < 4) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS mode3_plans (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id), baseline_commit TEXT NOT NULL,
+        plan_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mode3_checkpoints (
+        task_id TEXT NOT NULL REFERENCES tasks(id), ordinal INTEGER NOT NULL,
+        candidate_commit TEXT NOT NULL, review_invocation_id TEXT NOT NULL REFERENCES invocations(id),
+        approved INTEGER NOT NULL, checks_json TEXT NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY(task_id, ordinal, candidate_commit)
+      );
+      CREATE TABLE IF NOT EXISTS mode3_energy_policies (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id), policy_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mode3_defects (
+        id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), severity TEXT NOT NULL,
+        reward REAL NOT NULL, status TEXT NOT NULL, discovery_commit TEXT NOT NULL,
+        last_candidate_commit TEXT NOT NULL, evidence_json TEXT NOT NULL,
+        PRIMARY KEY(task_id, id)
+      );
+      CREATE TABLE IF NOT EXISTS mode3_tests (
+        task_id TEXT NOT NULL REFERENCES tasks(id), test_id TEXT NOT NULL, kind TEXT NOT NULL,
+        objective_id TEXT NOT NULL, novelty_category TEXT NOT NULL, target_scope TEXT NOT NULL,
+        source_hash TEXT NOT NULL, source_path TEXT NOT NULL, regression_defect_id TEXT,
+        PRIMARY KEY(task_id, test_id)
+      );
+      CREATE TABLE IF NOT EXISTS mode3_test_runs (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), test_id TEXT NOT NULL,
+        candidate_commit TEXT NOT NULL, outcome TEXT NOT NULL, evidence_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mode3_coverage (
+        task_id TEXT NOT NULL REFERENCES tasks(id), objective_id TEXT NOT NULL,
+        test_id TEXT NOT NULL, candidate_commit TEXT NOT NULL, credited_at TEXT NOT NULL,
+        PRIMARY KEY(task_id, objective_id)
+      );
+      PRAGMA user_version = 4;
+    `);
+    if (version < 5) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS mode3_invalid_tests (
+        task_id TEXT NOT NULL REFERENCES tasks(id), test_id TEXT NOT NULL,
+        reviewer_invocation_id TEXT NOT NULL REFERENCES invocations(id), reason TEXT NOT NULL,
+        created_at TEXT NOT NULL, PRIMARY KEY(task_id, test_id)
+      );
+      PRAGMA user_version = 5;
+    `);
   }
 
   transaction<T>(fn: () => T): T {
@@ -162,8 +208,8 @@ export class Store {
     return this.transaction(() => {
       const task = this.task(taskId);
       if (task.state !== expected) throw new Error(`state conflict: expected ${expected}, found ${task.state}`);
-      if (next === 'RUNNING' && (task.phase === 'mode1' || task.phase === 'mode2')) {
-        const expectedMode = task.phase === 'mode1' ? 1 : 2;
+      if (next === 'RUNNING' && (task.phase === 'mode1' || task.phase === 'mode2' || task.phase === 'mode3')) {
+        const expectedMode = task.phase === 'mode1' ? 1 : task.phase === 'mode2' ? 2 : 3;
         if (task.selectedMode !== expectedMode) throw new Error(`${task.phase} execution requires its selected route`);
         this.db.prepare('UPDATE routing_decisions SET frozen = 1, updated_at = ? WHERE task_id = ?').run(now(), taskId);
       }
@@ -175,6 +221,34 @@ export class Store {
           AND outcome='worker_checked' LIMIT 1`).get(taskId, task.candidateCommit);
         const open = this.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
         if (!approved || !worker || open.n !== 0) throw new Error('Mode 2 acceptance requires current worker checks, independent approval and no open findings');
+      }
+      if (next === 'SATISFIED' && task.phase === 'mode3') {
+        if (!task.candidateCommit) throw new Error('Mode 3 final candidate missing');
+        const plan = this.db.prepare('SELECT plan_json FROM mode3_plans WHERE task_id=?').get(taskId) as any;
+        if (!plan) throw new Error('Mode 3 plan missing');
+        const isolation = this.db.prepare("SELECT 1 FROM checkpoints WHERE task_id=? AND phase='mode3_baseline_sealed'").get(taskId);
+        const checkpoints = JSON.parse(plan.plan_json).checkpoints as Array<{ ordinal: number }>;
+        for (const checkpoint of checkpoints) {
+          const approved = this.db.prepare(`SELECT 1 FROM mode3_checkpoints WHERE task_id=? AND ordinal=?
+            AND candidate_commit=? AND approved=1
+            ORDER BY created_at DESC LIMIT 1`).get(taskId, checkpoint.ordinal, task.candidateCommit);
+          if (!approved) throw new Error('Mode 3 checkpoint review missing');
+        }
+        const finalReview = this.db.prepare(`SELECT 1 FROM mode3_checkpoints WHERE task_id=? AND candidate_commit=?
+          AND ordinal=? AND approved=1`).get(taskId, task.candidateCommit, checkpoints.at(-1)!.ordinal);
+        const open = this.db.prepare("SELECT COUNT(*) AS n FROM mode3_defects WHERE task_id=? AND status='open'").get(taskId) as any;
+        const latest = this.db.prepare(`SELECT t.kind, r.outcome FROM mode3_test_runs r JOIN mode3_tests t
+          ON t.task_id=r.task_id AND t.test_id=r.test_id WHERE r.task_id=? AND r.candidate_commit=?
+          AND NOT EXISTS (SELECT 1 FROM mode3_invalid_tests i WHERE i.task_id=r.task_id AND i.test_id=r.test_id)`)
+          .all(taskId, task.candidateCommit) as any[];
+        const openReview = this.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
+        const policyRow = this.db.prepare('SELECT policy_json FROM mode3_energy_policies WHERE task_id=?').get(taskId) as any;
+        const energy = this.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events WHERE task_id=?').get(taskId) as any;
+        if (!isolation || !finalReview || open.n || openReview.n || !policyRow || energy.n >= JSON.parse(policyRow.policy_json).exhaustedBelow ||
+          !latest.some(r => r.kind === 'unit' && r.outcome === 'pass') ||
+          !latest.some(r => r.kind === 'system' && r.outcome === 'pass') ||
+          latest.some(r => r.outcome === 'fail' || r.outcome === 'error'))
+          throw new Error('Mode 3 acceptance gates not satisfied');
       }
       this.db.prepare('UPDATE tasks SET state = ?, reason_code = ?, updated_at = ? WHERE id = ?').run(next, reasonCode, now(), taskId);
       const run = this.db.prepare('SELECT project_id FROM runs WHERE id = ?').get(task.runId) as any;

@@ -9,6 +9,7 @@ import { CodexModeBackend } from './codex-mode-backend.ts';
 import type { Mode } from './router.ts';
 import { Mode2Controller } from './mode2-controller.ts';
 import { MockMode2Backend, defaultMode2Decision } from './mode2.ts';
+import { Mode3Controller } from './mode3-controller.ts';
 
 function option(name: string) {
   const index = process.argv.indexOf(name);
@@ -17,8 +18,14 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|status|events|artifact> [options]');
-  const store = new Store(loadConfig(option('--data-dir') ? { dataDir: option('--data-dir') } : {}));
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|mode3-run|status|events|artifact> [options]');
+  const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
+  if (command === 'mode3-run') {
+    if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
+      ...loadConfig().mode3Energy, initial: Number(option('--energy-initial')) };
+    if (option('--max-rounds') !== undefined) configOverrides.mode3MaxRounds = Number(option('--max-rounds'));
+  }
+  const store = new Store(loadConfig(configOverrides));
   try {
     if (command === 'init') {
       const repo = option('--repo'); if (!repo) throw new Error('--repo required');
@@ -60,6 +67,17 @@ async function main() {
         ], defaultMode2Decision) : await CodexModeBackend.open();
       try { console.log(JSON.stringify(await new Mode2Controller(store, backend).run(projectId, request, key, override), null, 2)); }
       finally { if (backend instanceof CodexModeBackend) await backend.close(); }
+    } else if (command === 'mode3-run') {
+      const repo = option('--repo'), promptFile = option('--prompt-file'), key = option('--key');
+      if (!repo || !promptFile || !key || !process.argv.includes('--live'))
+        throw new Error('mode3-run requires --live, --repo, --prompt-file and --key');
+      const overrideText = option('--mode');
+      const override = overrideText === undefined ? undefined : Number(overrideText) as Mode;
+      if (override !== undefined && ![1, 2, 3, 4].includes(override)) throw new Error('--mode must be 1-4');
+      const projectId = store.registerProject(repo), request = readFileSync(promptFile, 'utf8');
+      const backend = await CodexModeBackend.open();
+      try { console.log(JSON.stringify(await new Mode3Controller(store, backend).run(projectId, request, key, override), null, 2)); }
+      finally { await backend.close(); }
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');
       console.log(JSON.stringify(store.run(id), null, 2));

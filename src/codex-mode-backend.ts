@@ -1,6 +1,8 @@
 import { AppServer } from './spike.ts';
 import type { ContextInput, ModeAgentBackend, WorkerInput, WorkerReport } from './mode1.ts';
 import type { Mode2Backend, Mode2WorkerInput, ReviewInput, ReviewReport } from './mode2.ts';
+import type { AdversarialTest, CheckpointReview, ExplorationQuestion, ExplorationResult,
+  Mode3Backend, Mode3Context, Mode3Plan, TestOutcome } from './mode3.ts';
 
 const routeSchema = {
   type: 'object', additionalProperties: false,
@@ -44,6 +46,38 @@ const reviewSchema = {
       required: ['id', 'outcome'], properties: { id: { type: 'string' }, outcome: { type: 'string', enum: ['pass', 'fail'] } } } }
   }
 };
+const mode3QuestionSchema = { type: 'object', additionalProperties: false, required: ['questions'],
+  properties: { questions: { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['id','question'], properties: { id: { type: 'string' }, question: { type: 'string' } } } } } };
+const mode3ExploreSchema = { type: 'object', additionalProperties: false,
+  required: ['id','answer','provenance','uncertainty'], properties: {
+    id: { type: 'string' }, answer: { type: 'string' },
+    provenance: { type: 'array', items: { type: 'string' } }, uncertainty: { type: 'array', items: { type: 'string' } } } };
+const mode3PlanSchema = { type: 'object', additionalProperties: false, required: ['checkpoints'], properties: {
+  checkpoints: { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['ordinal','deliverable','dependencies','verificationScope'], properties: {
+      ordinal: { type: 'integer' }, deliverable: { type: 'string' },
+      dependencies: { type: 'array', items: { type: 'integer' } },
+      verificationScope: { type: 'array', items: { type: 'string' } } } } } } };
+const mode3TestsSchema = { type: 'object', additionalProperties: false, required: ['tests'], properties: {
+  tests: { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['id','kind','objectiveId','noveltyCategory','targetScope','source','regressionDefectId'], properties: {
+      id: { type: 'string' }, kind: { type: 'string', enum: ['unit','system'] }, objectiveId: { type: 'string' },
+      noveltyCategory: { type: 'string', enum: ['novel','redundant','trivial'] }, targetScope: { type: 'string' },
+      source: { type: 'string' }, regressionDefectId: { type: ['string','null'] } } } } } };
+const mode3ReviewSchema = { type: 'object', additionalProperties: false,
+  required: ['candidateCommit','approved','findings','resolvedFindingIds','invalidTests','checks','summary'], properties: {
+    candidateCommit: { type: 'string' }, approved: { type: 'boolean' }, summary: { type: 'string' },
+    findings: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['id','description','evidence','severity','testId'], properties: {
+        id: { type: 'string' }, description: { type: 'string' }, evidence: { type: 'string' },
+        severity: { type: 'string', enum: ['low','medium','high'] }, testId: { type: ['string','null'] } } } },
+    resolvedFindingIds: { type: 'array', items: { type: 'string' } },
+    invalidTests: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['testId','reason'], properties: { testId: { type: 'string' }, reason: { type: 'string' } } } },
+    checks: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['id','outcome'], properties: { id: { type: 'string' }, outcome: { type: 'string', enum: ['pass','fail'] } } } }
+  } };
 
 function finalJson(messages: string[]) {
   const last = messages.at(-1);
@@ -52,11 +86,18 @@ function finalJson(messages: string[]) {
   catch { throw new Error(`Codex final message was not JSON: ${last.slice(0, 160)}`); }
 }
 
-export class CodexModeBackend implements Mode2Backend {
+export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   private readonly server: AppServer;
   private lastThreadId: string | null = null;
   private mode2WorkerThreadId: string | null = null;
   private mode2ReviewerThreadId: string | null = null;
+  private mode3WorkerThreadId: string | null = null;
+  private mode3ReviewerThreadId: string | null = null;
+  private mode3ContextThreadId: string | null = null;
+  private blindServer: AppServer | null = null;
+  private blindThreadId: string | null = null;
+  private blindEventCursor = 0;
+  private blindTokenCursor = 0;
   private eventCursor = 0;
   private tokenCursor = 0;
   private constructor(server: AppServer) { this.server = server; }
@@ -69,18 +110,21 @@ export class CodexModeBackend implements Mode2Backend {
       return new CodexModeBackend(server);
     } catch (error) { await server.close(); throw error; }
   }
-  async close() { await this.server.close(); }
+  async close() { await this.blindServer?.close(); await this.server.close(); }
   drainTelemetry() {
-    const events = this.server.events.slice(this.eventCursor);
-    const tokenSamples = this.server.tokenSamples.slice(this.tokenCursor);
+    const events = [...this.server.events.slice(this.eventCursor), ...(this.blindServer?.events.slice(this.blindEventCursor) ?? [])];
+    const tokenSamples = [...this.server.tokenSamples.slice(this.tokenCursor), ...(this.blindServer?.tokenSamples.slice(this.blindTokenCursor) ?? [])];
     this.eventCursor = this.server.events.length;
     this.tokenCursor = this.server.tokenSamples.length;
+    this.blindEventCursor = this.blindServer?.events.length ?? 0;
+    this.blindTokenCursor = this.blindServer?.tokenSamples.length ?? 0;
     return { sessionId: this.lastThreadId, events, tokenSamples };
   }
 
   async classify(input: ContextInput): Promise<unknown> {
     const thread = await this.server.request('thread/start', { cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never' });
     this.lastThreadId = thread.thread.id;
+    this.mode3ContextThreadId = thread.thread.id;
     const prompt = `You are the task-scoped context agent. Classify the ORIGINAL request before work.\nTask ID: ${input.taskId}\n` +
       `Original request: ${input.request}\nProject path: ${input.projectPath}\nArtifact catalog: ${JSON.stringify(input.artifactCatalog)}\n` +
       `Modes: 1 = trivial one worker with own checks; 2 = normal worker plus independent arbiter; ` +
@@ -154,5 +198,115 @@ export class CodexModeBackend implements Mode2Backend {
     if (turn.status !== 'completed') return { turnStatus: turn.status as ReviewReport['turnStatus'], candidateCommit: input.candidateCommit,
       approved: false, findings: [], resolvedFindingIds: [], checks: [], summary: `Codex review turn ${turn.status}` };
     return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+
+  private async mode3Worker(path: string) {
+    if (!this.mode3WorkerThreadId) {
+      const thread = await this.server.request('thread/start', { cwd: path, sandbox: 'workspace-write', approvalPolicy: 'never' });
+      this.mode3WorkerThreadId = thread.thread.id;
+    }
+    this.lastThreadId = this.mode3WorkerThreadId;
+    return this.mode3WorkerThreadId!;
+  }
+  async questions(input: Mode3Context & { workspacePath: string }): Promise<ExplorationQuestion[]> {
+    const threadId = await this.mode3Worker(input.workspacePath);
+    const prompt = `You are the Mode 3 worker. Before programming, list specific questions you need explored. ` +
+      `Do not implement yet. Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Relevant artifacts: ${JSON.stringify(input.artifactRefs)}\nReturn distinct question IDs; use [] only if no exploration is needed.`;
+    const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', { outputSchema: mode3QuestionSchema });
+    if (turn.status !== 'completed') throw new Error(`Mode 3 question turn ${turn.status}`);
+    return finalJson(turn.messages).questions;
+  }
+  async explore(input: Mode3Context & { question: ExplorationQuestion; baselinePath: string }): Promise<ExplorationResult> {
+    const thread = await this.server.request('thread/start', { cwd: input.baselinePath, sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are a separate Mode 3 explorer. Answer only this worker question against the pre-change baseline: ` +
+      `${input.question.question}\nQuestion ID: ${input.question.id}\nOriginal request: ${input.request}\n` +
+      `Give concrete source file paths or authoritative source links as provenance and state uncertainty. Do not implement.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.baselinePath, 120000, 'never', { outputSchema: mode3ExploreSchema });
+    if (turn.status !== 'completed') throw new Error(`Mode 3 explorer turn ${turn.status}`);
+    return { ...finalJson(turn.messages), backendSessionId: thread.thread.id };
+  }
+  async plan(input: Mode3Context & { workspacePath: string; exploration: ExplorationResult[] }): Promise<Mode3Plan> {
+    const threadId = await this.mode3Worker(input.workspacePath);
+    const prompt = `Produce an ordered Mode 3 checkpoint plan for the original request, using these exploration results: ` +
+      `${JSON.stringify(input.exploration)}\nCriteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Each checkpoint has a cohesive deliverable, dependencies on prior ordinals, and verificationScope labels. ` +
+      `Use consecutive ordinals starting at 1. Do not implement yet.`;
+    const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', { outputSchema: mode3PlanSchema });
+    if (turn.status !== 'completed') throw new Error(`Mode 3 plan turn ${turn.status}`);
+    return finalJson(turn.messages);
+  }
+  async implementCheckpoint(input: Mode3Context & { workspacePath: string; checkpoint: Mode3Plan['checkpoints'][number];
+    exploration: ExplorationResult[]; findings: CheckpointReview['findings']; round: number;
+    continuationGuidance: string | null }): Promise<WorkerReport> {
+    const threadId = await this.mode3Worker(input.workspacePath);
+    const prompt = `Implement or repair this Mode 3 checkpoint in the assigned worktree.\nOriginal request: ${input.request}\n` +
+      `Acceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\nCheckpoint: ${JSON.stringify(input.checkpoint)}\n` +
+      `Exploration: ${JSON.stringify(input.exploration)}\nOpen independent findings: ${JSON.stringify(input.findings)}\n` +
+      `Round: ${input.round}. Continuation guidance: ${input.continuationGuidance ?? 'none'}. ` +
+      `Check your work. Report actual checks, completion, satisfaction and any blocker. Do not claim completion for partial work.`;
+    const turn = await this.server.turn(threadId, prompt, input.workspacePath, 120000, 'never', {
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false,
+        excludeTmpdirEnvVar: true, excludeSlashTmp: true }, outputSchema: workerSchema });
+    if (turn.status !== 'completed') return { turnStatus: turn.status as WorkerReport['turnStatus'], complete: false,
+      satisfactory: false, summary: `Mode 3 worker turn ${turn.status}`, checks: [], blocker: `turn ${turn.status}` };
+    return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+  async reviewCheckpoint(input: Mode3Context & { snapshotPath: string; candidateCommit: string;
+    checkpoint: Mode3Plan['checkpoints'][number]; tests: AdversarialTest[]; outcomes: TestOutcome[];
+    previousFindings: CheckpointReview['findings']; round: number }): Promise<CheckpointReview> {
+    if (!this.mode3ReviewerThreadId) {
+      const thread = await this.server.request('thread/start', { cwd: input.snapshotPath, sandbox: 'read-only', approvalPolicy: 'never' });
+      this.mode3ReviewerThreadId = thread.thread.id;
+    }
+    this.lastThreadId = this.mode3ReviewerThreadId;
+    const prompt = `You are the independent code-aware Mode 3 reviewer. Inspect the current candidate snapshot. ` +
+      `You are not the blind test author.\nOriginal request: ${input.request}\nCriteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Checkpoint: ${JSON.stringify(input.checkpoint)}\nCandidate commit: ${input.candidateCommit}\n` +
+      `Independent test definitions and source: ${JSON.stringify(input.tests)}\n` +
+      `Sanitized test outcomes: ${JSON.stringify(input.outcomes)}\nPreviously open findings: ${JSON.stringify(input.previousFindings)}\n` +
+      `Report concrete findings with stable IDs and evidence. Link testId only if a failing test supports the product defect. ` +
+      `If a generated test has an invalid expectation or test-harness error, list it in invalidTests with a concrete reason; ` +
+      `do not call that a product defect. Deferred tests have not run yet: do not invalidate them or treat them as failures. ` +
+      `List previously open finding IDs as resolved only after checking the fix on this candidate and its linked regression test passes. ` +
+      `Approve only if this checkpoint and applicable checks pass. Echo the exact commit.`;
+    const turn = await this.server.turn(this.mode3ReviewerThreadId!, prompt, input.snapshotPath, 120000, 'never', {
+      sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: mode3ReviewSchema });
+    if (turn.status !== 'completed') return { turnStatus: turn.status as CheckpointReview['turnStatus'], candidateCommit: input.candidateCommit,
+      approved: false, findings: [], resolvedFindingIds: [], invalidTests: [], checks: [{ id: 'review', outcome: 'fail' }], summary: `review turn ${turn.status}` };
+    return { ...finalJson(turn.messages), turnStatus: 'completed' };
+  }
+  async authorTests(input: Mode3Context & { baselinePath: string; artifactPath: string; isolationProfilePath: string;
+    round: number; priorOutcomes: TestOutcome[]; energy: number; continuationGuidance: string | null }): Promise<AdversarialTest[]> {
+    if (!this.blindServer) {
+      this.blindServer = new AppServer('sandbox-exec', ['-f', input.isolationProfilePath, 'codex', 'app-server']);
+      await this.blindServer.initialize();
+      const thread = await this.blindServer.request('thread/start', { cwd: input.baselinePath, sandbox: 'read-only', approvalPolicy: 'never' });
+      this.blindThreadId = thread.thread.id;
+    }
+    this.lastThreadId = this.blindThreadId;
+    const prompt = `You are the implementation-blind adversarial test author. Your filesystem view contains only the sealed ` +
+      `pre-change baseline and your own test artifact directory. Do not inspect new implementation code, diffs, logs or worker state.\n` +
+      `Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
+      `Round: ${input.round}; current concern energy: ${input.energy}. Sanitized prior black-box outcomes: ${JSON.stringify(input.priorOutcomes)}\n` +
+      `Bounded continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
+      `Author independent Node built-in test scripts as source strings. Each script must be a .test.mjs module whose imports target ` +
+      `the tested repository relative to an __adversarial__ subdirectory; use Node built-in test/assert APIs. ` +
+      `Include stable test ID, unit/system kind, distinct meaningful behavior objective, novelty category, target scope and null regressionDefectId ` +
+      `for new tests. Do not propose redundant tests merely to lower energy. Return [] if no useful new test can be authored.`;
+    const turn = await this.blindServer.turn(this.blindThreadId!, prompt, input.baselinePath, 120000, 'never', {
+      sandboxPolicy: { type: 'readOnly', networkAccess: false }, outputSchema: mode3TestsSchema });
+    if (turn.status !== 'completed') throw new Error(`blind adversary turn ${turn.status}`);
+    return finalJson(turn.messages).tests;
+  }
+  sessionForRole(role: string, result: unknown) {
+    if (role === 'context') return this.mode3ContextThreadId;
+    if (role === 'worker') return this.mode3WorkerThreadId;
+    if (role === 'reviewer') return this.mode3ReviewerThreadId;
+    if (role === 'adversary') return this.blindThreadId;
+    if (role === 'explorer' && result && typeof result === 'object' && 'backendSessionId' in result)
+      return String(result.backendSessionId);
+    return null;
   }
 }
