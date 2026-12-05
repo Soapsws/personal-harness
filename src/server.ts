@@ -19,6 +19,7 @@ import { ApplyService } from './apply.ts';
 import { runJanitorTick } from './janitor-runner.ts';
 import { ConversationService } from './conversations.ts';
 import { ResourceAdmissionError, ResourceService } from './resources.ts';
+import type { AgentBackend } from './core.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
   conversationId?: string };
@@ -42,7 +43,8 @@ const stringField = (body: any, name: string, max: number) => {
 type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'close'> &
   Partial<Pick<CodexModeBackend, 'drainTelemetry'>>;
 export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
-  openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open()) {
+  openDiscussion: () => Promise<DiscussionBackend> = () => CodexModeBackend.open(),
+  mockFactory: () => AgentBackend = () => new MockBackend()) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   await app.register(websocket);
   const dist = join(dirname(fileURLToPath(import.meta.url)), '../web/dist');
@@ -302,6 +304,34 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       .finally(async () => { activeRuns.delete(run.id); await backend.close(); });
     return reply.code(202).send({ runId: run.id, active: true });
   });
+  app.post('/api/runs/:id/retry', async (request, reply) => {
+    if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
+    let old: ReturnType<Store['run']>, key: string;
+    try { old = store.run((request.params as any).id); key = stringField(request.body, 'key', 200); }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+    if (old.tasks[0]?.phase !== 'mode4' || activeRuns.has(old.id))
+      return reply.code(409).send({ error: 'Mode 4 retry unavailable for this run' });
+    const existing = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(old.projectId, key) as { id:string } | undefined;
+    if (existing) return reply.code(202).send({ runId: existing.id, active: activeRuns.has(existing.id) });
+    let backend: CodexModeBackend;
+    try { backend = await CodexModeBackend.open(); }
+    catch (error) { return reply.code(500).send({ error: String(error) }); }
+    const job = new Mode4Controller(store, backend, new Mode4CodexLeaves(store)).retryFrom(old.id, key);
+    void job.catch(()=>{});
+    await Promise.resolve();
+    const row = store.db.prepare('SELECT result_id AS id FROM operations WHERE project_id=? AND request_key=?')
+      .get(old.projectId, key) as { id:string } | undefined;
+    if (!row) {
+      try { await job; } catch (error) { await backend.close(); return reply.code(409).send({ error: String(error) }); }
+      await backend.close();
+      return reply.code(500).send({ error: 'retry did not create a run' });
+    }
+    activeRuns.set(row.id, job);
+    void job.catch(error => app.log.error({ error: String(error), runId: row.id }, 'Mode 4 retry failed'))
+      .finally(async () => { activeRuns.delete(row.id); await backend.close(); });
+    return reply.code(202).send({ runId: row.id, active: true });
+  });
   app.post('/api/runs', async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let input: StartRun;
@@ -327,7 +357,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     let backend: CodexModeBackend | undefined;
     try {
       if (input.mode !== 'mock') backend = await CodexModeBackend.open();
-      const job = input.mode === 'mock' ? new Supervisor(store, new MockBackend()).runMock(input.projectId, input.request, input.key)
+      const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
         : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
         : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
         : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)

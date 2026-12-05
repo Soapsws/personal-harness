@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
-import { ReactFlow, Background, Controls, type Node, type Edge } from '@xyflow/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { create } from 'zustand';
-import uPlot from 'uplot';
+const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
+const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 
 type Task = { id: string; state: string; phase: string; selectedMode: number | null; parentId?: string | null;
   candidateCommit: string | null; reasonCode: string | null };
@@ -184,23 +184,9 @@ function ConversationPanel() {
 
 function GraphPanel() {
   const run = useView(v => v.run), inspection = useView(v=>v.inspection);
-  const { nodes, edges } = useMemo(() => {
-    if (inspection?.graph.length) {
-      const nodes: Node[] = inspection.graph.map((item,index)=>({id:item.nodeKey,
-        position:{x:30+(index%3)*220,y:40+Math.floor(index/3)*130},
-        data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}`},className:`graph-node ${item.state.toLowerCase()}`}));
-      const edges: Edge[] = inspection.graph.flatMap(item => (JSON.parse(item.dependenciesJson) as string[]).map(dep=>({
-        id:`${dep}-${item.nodeKey}`,source:dep,target:item.nodeKey })));
-      return { nodes, edges };
-    }
-    const tasks = run?.tasks ?? [];
-    const nodes: Node[] = tasks.map((task, index) => ({ id: task.id, position: { x: 30 + (index%3)*220, y: 40+Math.floor(index/3)*130 },
-      data: { label: `${task.phase} · ${task.state}` }, className: `graph-node ${task.state.toLowerCase()}` }));
-    const edges: Edge[] = tasks.filter(t=>t.parentId).map(t=>({ id:`${t.parentId}-${t.id}`, source:t.parentId!, target:t.id }));
-    return { nodes, edges };
-  }, [run,inspection]);
-  return <div className="panel graph">{nodes.length ? <ReactFlow nodes={nodes} edges={edges} fitView nodesDraggable={false} nodesConnectable={false}>
-    <Background color="#223347" gap={20}/><Controls/></ReactFlow> : <div className="empty">Select a run to view its execution graph.</div>}</div>;
+  return <div className="panel graph"><Suspense fallback={<div className="empty">Loading graph…</div>}>
+    <GraphCanvas tasks={(run?.tasks ?? []).map(task=>({...task,parentId:task.parentId??null}))} graph={inspection?.graph ?? []}/>
+  </Suspense></div>;
 }
 
 function EventPanel() {
@@ -243,40 +229,13 @@ function ResourcePanel() {
   const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
   return <div className="panel pad"><h2>Resources & adversarial monitor</h2>
     <div className="metric"><span>ACCOUNT QUOTA</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
-    <QuotaPlot samples={inspection?.resources ?? []}/>
+    <Suspense fallback={<p className="muted">Loading chart…</p>}><QuotaPlot samples={inspection?.resources ?? []}/></Suspense>
     {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
       <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
     <div className="metric"><span>ENERGY DELTAS</span><b>{energy ?? 'unknown'}</b></div>
     <div className="section-label">RECENT ENERGY EVENTS</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
       <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
     {!inspection && <div className="empty">Select a run to inspect measured resources.</div>}</div>;
-}
-
-function QuotaPlot({samples}:{samples:Inspection['resources']}) {
-  const host=useRef<HTMLDivElement>(null);
-  const series=useMemo(()=>{
-    const reported=samples.map(row=>({at:Date.parse(row.at)/1000,sample:JSON.parse(row.sampleJson)}))
-      .filter(row=>row.sample.kind==='account_quota' && row.sample.windows?.length);
-    const id=reported[0]?.sample.windows[0].id as string | undefined;
-    return {id,points:reported.reverse().flatMap(row=>{
-      const window=row.sample.windows.find((item:{id:string})=>item.id===id);
-      return window?[{at:row.at,used:window.usedPercent as number}]:[];
-    })};
-  },[samples]);
-  useEffect(()=>{
-    if(!host.current || series.points.length<2) return;
-    const element=host.current;
-    const chart=new uPlot({width:Math.max(200,element.clientWidth),height:130,
-      scales:{x:{time:true},y:{range:[0,100]}},axes:[{stroke:'#829caf',grid:{stroke:'#263a4a'}},
-        {stroke:'#829caf',grid:{stroke:'#263a4a'},values:(_u,values)=>values.map(value=>`${value}%`)}],
-      series:[{}, {label:`${series.id} used`,stroke:'#4dc4cf',width:2,fill:'rgba(77,196,207,.08)'}]},
-      [series.points.map(row=>row.at),series.points.map(row=>row.used)],element);
-    const resize=new ResizeObserver(()=>chart.setSize({width:Math.max(200,element.clientWidth),height:130}));
-    resize.observe(element);
-    return ()=>{resize.disconnect();chart.destroy();};
-  },[series]);
-  return series.points.length>=2?<div className="quota-plot" ref={host} aria-label={`Reported ${series.id} quota use over time`}/>:
-    <p className="muted">Quota trend unavailable; at least two reported samples are needed.</p>;
 }
 
 function MemoryPanel() {
@@ -308,8 +267,14 @@ function ControlsPanel() {
   const latest = inspection?.humanRequests[0];
   const canResume = !!run && run.tasks[0]?.state==='AWAITING_USER' && [1,2,3].includes(run.tasks[0].selectedMode ?? 0)
     && latest?.status==='answered';
+  const canRetryMode4=!!run && run.tasks[0]?.phase==='mode4' &&
+    (['FAILED','INTERRUPTED'].includes(run.tasks[0].state) ||
+      (run.tasks[0].state==='AWAITING_USER' && latest?.status==='answered'));
   const resume = async () => { if(!runId) return; try { await request(`/api/runs/${encodeURIComponent(runId)}/resume`,{
     method:'POST'}); await loadRun(runId); } catch(error){set({error:String(error)});} };
+  const retryMode4=async()=>{if(!runId||!run)return;try{const result=await request<{runId:string}>(
+    `/api/runs/${encodeURIComponent(runId)}/retry`,{method:'POST',body:JSON.stringify({key:crypto.randomUUID()})});
+    set({runId:result.runId});await loadRuns(run.projectId);}catch(error){set({error:String(error)});}};
   const apply = async () => { if(!runId || applyPreview?.status!=='ready' || !applyPreview.head || !applyPreview.candidate) return;
     if(!window.confirm(`Fast-forward the clean primary checkout from ${short(applyPreview.head)} to ${short(applyPreview.candidate)}?\n\n${applyPreview.files ?? ''}`)) return;
     try { await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
@@ -317,6 +282,7 @@ function ControlsPanel() {
       await loadApplyPreview(runId); } catch(error){set({error:String(error)});} };
   return <div className="panel pad"><h2>Human controls</h2><p className="muted">Answers are durable. Only safe paused checkpoints can resume automatically.</p>
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
+    {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
     <div className="section-label">APPLY ACCEPTED CANDIDATE</div>
     {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
       <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??
