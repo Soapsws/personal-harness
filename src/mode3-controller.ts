@@ -229,7 +229,7 @@ export class Mode3Controller {
     return advice.guidance;
   }
   async run(projectId: string, request: string, key: string, ownerOverride?: Mode,
-    onStagnation?: Mode3StagnationAdvice) {
+    onStagnation?: Mode3StagnationAdvice, baseCommit?: string) {
     const created = this.store.createRun(projectId, request, key, 'mode3');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
@@ -247,7 +247,7 @@ export class Mode3Controller {
         this.store.transition(taskId, 'READY', 'AWAITING_USER', 'mode_not_implemented');
         return this.store.run(runId);
       }
-      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId);
+      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId, baseCommit);
       this.store.setWorkspace(taskId, workspace.path);
       const blindRoot = join(this.store.config.dataDir, 'blind', runId);
       const baselinePath = join(blindRoot, 'baseline'), artifactPath = join(blindRoot, 'tests');

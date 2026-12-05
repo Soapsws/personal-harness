@@ -50,7 +50,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 5) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 6) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -141,6 +141,27 @@ export class Store {
       );
       PRAGMA user_version = 5;
     `);
+    if (version < 6) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS mode4_graphs (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id), revision INTEGER NOT NULL,
+        depth INTEGER NOT NULL, base_commit TEXT NOT NULL, status TEXT NOT NULL,
+        plan_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS mode4_nodes (
+        parent_run_id TEXT NOT NULL REFERENCES mode4_graphs(run_id), node_key TEXT NOT NULL,
+        request TEXT NOT NULL, scope TEXT NOT NULL, kind TEXT NOT NULL, required INTEGER NOT NULL,
+        dependencies_json TEXT NOT NULL, state TEXT NOT NULL, selected_mode INTEGER,
+        decision_json TEXT, child_run_id TEXT REFERENCES runs(id), candidate_commit TEXT,
+        sweep_for TEXT, provisional INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(parent_run_id, node_key)
+      );
+      CREATE TABLE IF NOT EXISTS mode4_graph_revisions (
+        run_id TEXT NOT NULL REFERENCES mode4_graphs(run_id), revision INTEGER NOT NULL,
+        plan_json TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY(run_id, revision)
+      );
+      PRAGMA user_version = 6;
+    `);
   }
 
   transaction<T>(fn: () => T): T {
@@ -208,8 +229,8 @@ export class Store {
     return this.transaction(() => {
       const task = this.task(taskId);
       if (task.state !== expected) throw new Error(`state conflict: expected ${expected}, found ${task.state}`);
-      if (next === 'RUNNING' && (task.phase === 'mode1' || task.phase === 'mode2' || task.phase === 'mode3')) {
-        const expectedMode = task.phase === 'mode1' ? 1 : task.phase === 'mode2' ? 2 : 3;
+      if (next === 'RUNNING' && (task.phase === 'mode1' || task.phase === 'mode2' || task.phase === 'mode3' || task.phase === 'mode4')) {
+        const expectedMode = task.phase === 'mode1' ? 1 : task.phase === 'mode2' ? 2 : task.phase === 'mode3' ? 3 : 4;
         if (task.selectedMode !== expectedMode) throw new Error(`${task.phase} execution requires its selected route`);
         this.db.prepare('UPDATE routing_decisions SET frozen = 1, updated_at = ? WHERE task_id = ?').run(now(), taskId);
       }
@@ -249,6 +270,14 @@ export class Store {
           !latest.some(r => r.kind === 'system' && r.outcome === 'pass') ||
           latest.some(r => r.outcome === 'fail' || r.outcome === 'error'))
           throw new Error('Mode 3 acceptance gates not satisfied');
+      }
+      if (next === 'SATISFIED' && task.phase === 'mode4') {
+        const graph = this.db.prepare('SELECT status FROM mode4_graphs WHERE run_id=?').get(task.runId) as any;
+        const nodes = this.db.prepare('SELECT kind, required, state, provisional FROM mode4_nodes WHERE parent_run_id=?').all(task.runId) as any[];
+        if (!graph || graph.status !== 'verified' || !nodes.length ||
+          nodes.some(n => n.required && (n.state !== 'SATISFIED' || n.provisional)) ||
+          (nodes.filter(n => n.kind === 'work').length > 1 && !nodes.some(n => n.kind === 'integration' && n.state === 'SATISFIED')))
+          throw new Error('Mode 4 acceptance requires verified graph, accepted required children and integration');
       }
       this.db.prepare('UPDATE tasks SET state = ?, reason_code = ?, updated_at = ? WHERE id = ?').run(next, reasonCode, now(), taskId);
       const run = this.db.prepare('SELECT project_id FROM runs WHERE id = ?').get(task.runId) as any;

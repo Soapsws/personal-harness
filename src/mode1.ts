@@ -24,6 +24,7 @@ export interface WorkerReport {
   summary: string;
   checks: string[];
   blocker: string | null;
+  backupSweep?: { reason: string; uncertainty: string; request: string; scope: string } | null;
 }
 export interface ModeAgentBackend {
   classify(input: ContextInput): Promise<unknown>;
@@ -40,6 +41,12 @@ export function validateWorkerReport(raw: unknown): WorkerReport {
       typeof r.summary !== 'string' || !r.summary.trim() ||
       !Array.isArray(r.checks) || !r.checks.every(x => typeof x === 'string' && !!x.trim()) ||
       (r.blocker !== null && (typeof r.blocker !== 'string' || !r.blocker.trim()))) throw new Error('malformed worker report');
+  if (r.backupSweep !== undefined && r.backupSweep !== null &&
+      (typeof r.backupSweep !== 'object' || Array.isArray(r.backupSweep) ||
+       !['reason','uncertainty','request','scope'].every(k =>
+         typeof (r.backupSweep as Record<string, unknown>)[k] === 'string' &&
+         !!((r.backupSweep as Record<string, string>)[k]).trim())))
+    throw new Error('malformed backup sweep request');
   return r as unknown as WorkerReport;
 }
 

@@ -32,7 +32,7 @@ export class Mode1Controller {
     for (const tokens of sample.tokenSamples) this.store.recordResourceSample(runId, { kind: 'thread_token_usage', ...tokens });
   }
 
-  async run(projectId: string, request: string, key: string, ownerOverride?: Mode) {
+  async run(projectId: string, request: string, key: string, ownerOverride?: Mode, baseCommit?: string) {
     const created = this.store.createRun(projectId, request, key, 'mode1');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
@@ -56,7 +56,7 @@ export class Mode1Controller {
         this.store.transition(taskId, 'READY', 'AWAITING_USER', 'mode_not_implemented');
         return this.store.run(runId);
       }
-      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId);
+      const workspace = this.workspaces.create(this.store.projectPath(projectId), runId, baseCommit);
       this.store.setWorkspace(taskId, workspace.path);
       this.store.checkpoint(taskId, 'workspace_ready', { baseCommit: workspace.baseCommit, branch: workspace.branch });
       this.store.transition(taskId, 'READY', 'RUNNING', 'started');

@@ -21,12 +21,29 @@ const routeSchema = {
     dependencies: { type: 'array', items: { type: 'string' } }
   }
 };
+const mode4PlanSchema = { type: 'object', additionalProperties: false, required: ['nodes'], properties: {
+  nodes: { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['key', 'request', 'scope', 'kind', 'dependencies', 'required'], properties: {
+      key: { type: 'string' }, request: { type: 'string' }, scope: { type: 'string' },
+      kind: { type: 'string', enum: ['work', 'integration'] },
+      dependencies: { type: 'array', items: { type: 'string' } }, required: { type: 'boolean' }
+    } } }
+} };
+const mode4FollowupSchema = { type: 'object', additionalProperties: false,
+  required: ['action', 'request', 'scope', 'reason'], properties: {
+    action: { type: 'string', enum: ['followup', 'pause'] }, request: { type: 'string' },
+    scope: { type: 'string' }, reason: { type: 'string' }
+  } };
 
 const workerSchema = {
   type: 'object', additionalProperties: false,
-  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker'],
+  required: ['complete', 'satisfactory', 'summary', 'checks', 'blocker', 'backupSweep'],
   properties: { complete: { type: 'boolean' }, satisfactory: { type: 'boolean' }, summary: { type: 'string' },
-    checks: { type: 'array', items: { type: 'string' } }, blocker: { type: ['string', 'null'] } }
+    checks: { type: 'array', items: { type: 'string' } }, blocker: { type: ['string', 'null'] },
+    backupSweep: { type: ['object', 'null'], additionalProperties: false,
+      required: ['reason', 'uncertainty', 'request', 'scope'], properties: {
+        reason: { type: 'string' }, uncertainty: { type: 'string' },
+        request: { type: 'string' }, scope: { type: 'string' } } } }
 };
 const mode2WorkerSchema = {
   ...workerSchema,
@@ -137,6 +154,50 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
     return finalJson(turn.messages);
   }
 
+  async decompose(input: { request: string; projectPath: string; baseCommit: string; depth: number; maxNodes: number }): Promise<unknown> {
+    const thread = await this.server.request('thread/start', { cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are a Mode 4 context planner. Decompose the scoped request into smaller, concrete child tasks and a dependency DAG. ` +
+      `Request: ${input.request}\nBaseline commit: ${input.baseCommit}\nDepth: ${input.depth}\n` +
+      `At most ${input.maxNodes} nodes. Each node needs a unique key, narrower request, meaningful scope, dependencies, and required flag. ` +
+      `No cycles, duplicate work, or child identical in scope to parent. When multiple work outputs interact, include one required terminal ` +
+      `integration/system verification node depending transitively on every work node. Do not implement changes. Return only the graph.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never', { outputSchema: mode4PlanSchema });
+    if (turn.status !== 'completed') throw new Error(`Mode 4 decomposition turn ${turn.status}`);
+    return finalJson(turn.messages);
+  }
+
+  private async assessMode4Followup(kind: 'sweep' | 'repair', input: { node: { key: string; scope: string };
+    request: { reason: string; request: string; scope: string }; remainingNodes: number; projectPath: string }) {
+    const thread = await this.server.request('thread/start', { cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never' });
+    this.lastThreadId = thread.thread.id;
+    const prompt = `You are the Mode 4 context agent. A ${kind} follow-up was requested for child ${input.node.key}. ` +
+      `Original child scope: ${input.node.scope}. Request: ${JSON.stringify(input.request)}. ` +
+      `${input.remainingNodes} graph nodes remain. Assess whether the proposed follow-up is targeted, in scope and useful. ` +
+      `For a sweep, propose independent Mode 2/3 verification of the pinned candidate. ` +
+      `For a repair, propose one narrowly scoped corrective child before integration is rechecked. ` +
+      `Return action=followup with a concrete request and scope, or action=pause with a reason. Do not implement changes.`;
+    const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never',
+      { outputSchema: mode4FollowupSchema });
+    if (turn.status !== 'completed') throw new Error(`Mode 4 ${kind} assessment ${turn.status}`);
+    const result = finalJson(turn.messages) as { action: 'followup' | 'pause'; request: string; scope: string; reason: string };
+    if (result.action === 'followup' && (!result.request.trim() || !result.scope.trim()))
+      throw new Error('empty Mode 4 follow-up scope');
+    return result;
+  }
+  async assessSweep(input: { node: { key: string; scope: string }; request: { reason: string; uncertainty: string; request: string; scope: string };
+    remainingNodes: number; projectPath: string }): Promise<{ action: 'sweep'; request: string; scope: string } | { action: 'pause'; reason: string }> {
+    const result = await this.assessMode4Followup('sweep', input);
+    return result.action === 'followup' ? { action: 'sweep', request: result.request, scope: result.scope }
+      : { action: 'pause', reason: result.reason };
+  }
+  async assessRepair(input: { node: { key: string; scope: string }; request: { reason: string; request: string; scope: string };
+    remainingNodes: number; projectPath: string }): Promise<{ action: 'repair'; request: string; scope: string } | { action: 'pause'; reason: string }> {
+    const result = await this.assessMode4Followup('repair', input);
+    return result.action === 'followup' ? { action: 'repair', request: result.request, scope: result.scope }
+      : { action: 'pause', reason: result.reason };
+  }
+
   async implementMode1(input: WorkerInput): Promise<WorkerReport> {
     const thread = await this.server.request('thread/start', { cwd: input.workspacePath, sandbox: 'workspace-write', approvalPolicy: 'never' });
     this.lastThreadId = thread.thread.id;
@@ -145,7 +206,10 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Original request: ${input.request}\nAcceptance criteria: ${JSON.stringify(input.acceptanceCriteria)}\n` +
       `Artifact references: ${JSON.stringify(input.artifactRefs)}\n` +
       `Return complete=false or satisfactory=false and a blocker if work is incomplete. ` +
-      `Report only checks you actually performed. The harness will inspect and commit your candidate.`;
+      `Report only checks you actually performed. If fully complete but you recognize remaining assurance uncertainty, ` +
+      `optionally request a targeted backupSweep with reason, uncertainty, request and scope. ` +
+      `Do not request a sweep for known incomplete work. Return backupSweep=null when none is needed. ` +
+      `The harness will inspect and commit your candidate.`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: workerSchema
@@ -167,7 +231,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Open reviewer findings to repair: ${JSON.stringify(input.openFindings)}\n` +
       `Continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
       `Implement or repair, check your work, and report only checks actually performed. ` +
-      `Do not claim success if a finding remains or work is partial. Include a short approach description.`;
+      `Do not claim success if a finding remains or work is partial. Include a short approach description. ` +
+      `If fully complete but you recognize remaining assurance uncertainty, optionally request a targeted backupSweep; ` +
+      `otherwise return backupSweep=null.`;
     const turn = await this.server.turn(this.mode2WorkerThreadId!, prompt, input.workspacePath, 120000, 'never', {
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.workspacePath], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       outputSchema: mode2WorkerSchema

@@ -30,6 +30,10 @@ export function validateMode2WorkerReport(raw: unknown): Mode2WorkerReport {
       typeof raw.complete !== 'boolean' || typeof raw.satisfactory !== 'boolean' || !nonempty(raw.summary) ||
       !Array.isArray(raw.checks) || !raw.checks.every(nonempty) ||
       (raw.blocker !== null && !nonempty(raw.blocker))) throw new Error('malformed Mode 2 worker report');
+  const sweep = raw.backupSweep;
+  if (sweep !== undefined && sweep !== null &&
+      (!record(sweep) || !['reason','uncertainty','request','scope'].every(k => nonempty(sweep[k]))))
+    throw new Error('malformed backup sweep request');
   return raw as unknown as Mode2WorkerReport;
 }
 export function validateReviewReport(raw: unknown, candidateCommit: string): ReviewReport {

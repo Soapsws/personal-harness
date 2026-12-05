@@ -3,7 +3,7 @@ import type { Mode } from './router.ts';
 
 export type TaskState = 'CREATED' | 'ROUTING' | 'READY' | 'RUNNING' | 'VERIFYING' | 'SATISFIED' | 'AWAITING_USER' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED';
 export type RunState = 'ACTIVE' | 'SATISFIED' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED';
-export type ReasonCode = 'started' | 'mock_completed' | 'mock_failed' | 'mode1_completed' | 'mode2_completed' | 'mode3_completed' | 'process_restart' | 'user_cancelled' | 'invalid_result' | 'no_progress' | 'retry_limit' | 'budget_exhausted' | 'isolation_unavailable' | 'verification_stalled' | 'mode_not_implemented' | 'worker_blocked' | 'review_rejected';
+export type ReasonCode = 'started' | 'mock_completed' | 'mock_failed' | 'mode1_completed' | 'mode2_completed' | 'mode3_completed' | 'mode4_completed' | 'process_restart' | 'user_cancelled' | 'invalid_result' | 'no_progress' | 'retry_limit' | 'budget_exhausted' | 'isolation_unavailable' | 'verification_stalled' | 'mode_not_implemented' | 'worker_blocked' | 'review_rejected';
 
 export const transitions: Record<TaskState, readonly TaskState[]> = {
   CREATED: ['ROUTING', 'READY', 'FAILED', 'CANCELLED'],

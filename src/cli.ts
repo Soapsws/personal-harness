@@ -10,6 +10,8 @@ import type { Mode } from './router.ts';
 import { Mode2Controller } from './mode2-controller.ts';
 import { MockMode2Backend, defaultMode2Decision } from './mode2.ts';
 import { Mode3Controller } from './mode3-controller.ts';
+import { Mode4Controller } from './mode4.ts';
+import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
 
 function option(name: string) {
   const index = process.argv.indexOf(name);
@@ -18,7 +20,7 @@ function option(name: string) {
 
 async function main() {
   const command = process.argv[2];
-  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|mode3-run|status|events|artifact> [options]');
+  if (!command) throw new Error('usage: harness <init|mock-run|mode1-demo|mode1-run|mode2-demo|mode2-run|mode3-run|mode4-run|status|events|artifact> [options]');
   const configOverrides: Record<string, unknown> = option('--data-dir') ? { dataDir: option('--data-dir') } : {};
   if (command === 'mode3-run') {
     if (option('--energy-initial') !== undefined) configOverrides.mode3Energy = {
@@ -77,6 +79,15 @@ async function main() {
       const projectId = store.registerProject(repo), request = readFileSync(promptFile, 'utf8');
       const backend = await CodexModeBackend.open();
       try { console.log(JSON.stringify(await new Mode3Controller(store, backend).run(projectId, request, key, override), null, 2)); }
+      finally { await backend.close(); }
+    } else if (command === 'mode4-run') {
+      const repo = option('--repo'), promptFile = option('--prompt-file'), key = option('--key');
+      if (!repo || !promptFile || !key || !process.argv.includes('--live'))
+        throw new Error('mode4-run requires --live, --repo, --prompt-file and --key');
+      const projectId = store.registerProject(repo), request = readFileSync(promptFile, 'utf8');
+      const backend = await CodexModeBackend.open();
+      try { console.log(JSON.stringify(await new Mode4Controller(store, backend, new Mode4CodexLeaves(store))
+        .run(projectId, request, key, option('--mode') === '4' ? 4 : undefined), null, 2)); }
       finally { await backend.close(); }
     } else if (command === 'status') {
       const id = option('--run'); if (!id) throw new Error('--run required');

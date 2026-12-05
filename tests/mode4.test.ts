@@ -1,0 +1,182 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.ts';
+import { Store } from '../src/store.ts';
+import { WorkspaceManager } from '../src/workspace.ts';
+import { Mode4Controller, validateMode4Plan, type Mode4ContextBackend, type Mode4LeafExecutor,
+  type Mode4Plan } from '../src/mode4.ts';
+import type { RoutingDecision } from '../src/router.ts';
+
+function fixture(overrides: Record<string, unknown> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'harness-m6-'));
+  const repo = join(root, 'repo'), dataDir = join(root, 'data'); mkdirSync(repo);
+  const git = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
+  git(repo, 'init', '-q'); git(repo, 'config', 'user.email', 'fixture@example.invalid');
+  git(repo, 'config', 'user.name', 'Fixture');
+  writeFileSync(join(repo, 'base.txt'), 'base\n'); git(repo, 'add', 'base.txt'); git(repo, 'commit', '-qm', 'base');
+  return { repo, dataDir, git, config: loadConfig({ dataDir, maxConcurrentTurns: 2, ...overrides }),
+    cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+function decision(taskId: string, mode: 1 | 2 | 3 | 4): RoutingDecision {
+  return { taskId, scores: { 1: mode === 1 ? 1 : 0, 2: mode === 2 ? 1 : 0,
+    3: mode === 3 ? 1 : 0, 4: mode === 4 ? 1 : 0 }, proposedMode: mode, mode4Suitable: mode === 4,
+    rationale: 'fixture route', artifactRefs: [], uncertainties: [],
+    acceptanceCriteria: [{ id: 'result', description: 'scoped result', required: true }], dependencies: [] };
+}
+const work = (key: string, request: string, dependencies: string[] = []) =>
+  ({ key, request, scope: key, kind: 'work' as const, dependencies, required: true });
+const integration = (...dependencies: string[]) =>
+  ({ key: 'integration', request: 'Integrate outputs', scope: 'system', kind: 'integration' as const,
+    dependencies, required: true });
+class Context implements Mode4ContextBackend {
+  plans = new Map<string, Mode4Plan>();
+  async classify({ taskId, request }: { taskId: string; request: string }) {
+    return decision(taskId, request.startsWith('Compose') ? 4 :
+      request.startsWith('Integrate') || request.startsWith('Recheck integrated') || request.startsWith('Sweep') ? 2 : 1);
+  }
+  async decompose({ request }: { request: string }) { return this.plans.get(request); }
+  async assessSweep({ request }: { request: { request: string; scope: string } }) {
+    return { action: 'sweep' as const, request: request.request, scope: request.scope };
+  }
+  async assessRepair({ request }: { request: { request: string; scope: string } }) {
+    return { action: 'repair' as const, request: request.request, scope: request.scope };
+  }
+}
+class Leaves implements Mode4LeafExecutor {
+  starts: string[] = []; completed: string[] = []; active = 0; peak = 0;
+  fail = new Set<string>(); sweepOn = new Set<string>(); repairOn = new Set<string>();
+  readonly store: Store;
+  constructor(store: Store) { this.store = store; }
+  async execute(input: Parameters<Mode4LeafExecutor['execute']>[0]) {
+    this.starts.push(input.request); this.active++; this.peak = Math.max(this.peak, this.active);
+    await new Promise(resolve => setTimeout(resolve, 3));
+    const created = this.store.createRun(input.projectId, input.request, input.key, 'mock_leaf');
+    const taskId = created.taskId;
+    this.store.transition(taskId, 'CREATED', 'READY');
+    if (this.fail.has(input.request)) {
+      this.store.transition(taskId, 'READY', 'FAILED', 'mock_failed');
+      this.active--; return { runId: created.runId, state: 'FAILED' as const, commit: null,
+        repairRequest: this.repairOn.has(input.request) ?
+          { reason: 'integration failed', request: 'Repair app', scope: 'app' } : undefined };
+    }
+    const path = new WorkspaceManager(this.store.config.dataDir).create(this.store.projectPath(input.projectId), created.runId, input.baseCommit).path;
+    this.store.setWorkspace(taskId, path);
+    this.store.transition(taskId, 'READY', 'RUNNING', 'started');
+    if (input.request === 'Integrate outputs' || input.request.startsWith('Recheck integrated')) {
+      assert.equal(readFileSync(join(path, 'A.txt'), 'utf8'), 'A\n');
+      assert.equal(readFileSync(join(path, 'B.txt'), 'utf8'), 'B\n');
+    }
+    const file = input.request === 'Build A' ? 'A.txt' : input.request === 'Build B' ? 'B.txt' :
+      input.request.startsWith('Sweep') ? 'sweep.txt' : `${input.request.replaceAll(' ', '_')}.txt`;
+    writeFileSync(join(path, file), `${input.request === 'Build A' ? 'A' : input.request === 'Build B' ? 'B' : input.request}\n`);
+    const git = (...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
+    git('add', '-A'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', input.request);
+    const commit = git('rev-parse', 'HEAD');
+    this.store.setCandidateCommit(taskId, commit);
+    this.store.transition(taskId, 'RUNNING', 'VERIFYING');
+    this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mock_completed');
+    this.completed.push(input.request); this.active--;
+    return { runId: created.runId, state: 'SATISFIED' as const, commit,
+      sweepRequest: this.sweepOn.has(input.request) ? {
+        reason: 'uncertain', uncertainty: 'edge behavior', request: 'Sweep A', scope: 'A'
+      } : undefined };
+  }
+}
+
+test('Mode 4 rejects cycles, duplicate work, and missing integration dependency', () => {
+  assert.throws(() => validateMode4Plan({ nodes: [work('a', 'A', ['b']), work('b', 'B', ['a']), integration('a', 'b')] }, 'parent', 5), /cyclic/);
+  assert.throws(() => validateMode4Plan({ nodes: [work('a', 'A'), work('a', 'B')] }, 'parent', 5), /duplicate/);
+  assert.throws(() => validateMode4Plan({ nodes: [work('a', 'A'), work('b', 'B'), integration('a')] }, 'parent', 5), /all work/);
+  assert.throws(() => validateMode4Plan({ nodes: [work('a', 'parent')] }, 'parent', 5), /repeats parent/);
+});
+
+test('parallel children, shared prerequisite, and integration use accepted snapshots', async () => {
+  const f = fixture(), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose app', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    const projectId = store.registerProject(f.repo);
+    const run = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose app', 'app');
+    assert.equal(run.state, 'SATISFIED'); assert.equal(leaves.peak, 2);
+    assert.equal(leaves.completed.at(-1), 'Integrate outputs');
+    assert.equal(readFileSync(join(run.tasks[0].workspacePath ?? f.repo, 'base.txt'), 'utf8'), 'base\n');
+    const nodes = store.db.prepare('SELECT node_key, state, candidate_commit FROM mode4_nodes WHERE parent_run_id=?').all(run.id) as any[];
+    assert.equal(nodes.length, 3); assert.ok(nodes.every(n => n.state === 'SATISFIED' && n.candidate_commit));
+    assert.equal((store.db.prepare('SELECT revision FROM mode4_graphs WHERE run_id=?').get(run.id) as any).revision, 1);
+    assert.equal(f.git(f.repo, 'status', '--porcelain'), '');
+    const reused = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose app', 'app');
+    assert.equal(reused.id, run.id); assert.equal(leaves.starts.length, 3);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('nested composition terminates and failed required child prevents parent success', async () => {
+  const f = fixture(), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose outer', { nodes: [work('nested', 'Compose inner')] });
+    context.plans.set('Compose inner', { nodes: [work('leaf', 'Build A')] });
+    const projectId = store.registerProject(f.repo);
+    const good = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose outer', 'nested');
+    assert.equal(good.state, 'SATISFIED');
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM mode4_graphs').get() as any).n, 2);
+    leaves.fail.add('Build A');
+    const bad = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose outer', 'nested-bad');
+    assert.equal(bad.state, 'FAILED');
+    assert.throws(() => store.transition(bad.tasks[0].id, 'FAILED', 'SATISFIED'), /invalid transition/);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('optional sweep holds original leaf provisional and rewrites downstream barrier', async () => {
+  const f = fixture({ mode4SweepEnabled: true }), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose sweep', { nodes: [work('a', 'Build A'), work('b', 'Build B', ['a']), integration('a', 'b')] });
+    leaves.sweepOn.add('Build A');
+    const run = await new Mode4Controller(store, context, leaves).run(store.registerProject(f.repo), 'Compose sweep', 'sweep');
+    assert.equal(run.state, 'SATISFIED');
+    assert.deepEqual(leaves.starts, ['Build A', 'Sweep A', 'Build B', 'Integrate outputs']);
+    const graph = store.db.prepare('SELECT revision FROM mode4_graphs WHERE run_id=?').get(run.id) as any;
+    assert.equal(graph.revision, 2);
+    const nodes = store.db.prepare('SELECT node_key, provisional, dependencies_json, selected_mode FROM mode4_nodes WHERE parent_run_id=?').all(run.id) as any[];
+    assert.equal(nodes.find(n => n.node_key === 'a').provisional, 0);
+    assert.equal(nodes.find(n => n.node_key === 'sweep_a').selected_mode, 2);
+    assert.deepEqual(JSON.parse(nodes.find(n => n.node_key === 'b').dependencies_json), ['sweep_a']);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('node and sweep budgets fail closed; disabled sweep preserves baseline graph', async () => {
+  const f = fixture({ mode4MaxNodes: 3 }), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose budget', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    leaves.sweepOn.add('Build A');
+    const projectId = store.registerProject(f.repo);
+    const baseline = await new Mode4Controller(store, context, leaves).run(projectId, 'Compose budget', 'baseline');
+    assert.equal(baseline.state, 'SATISFIED');
+    assert.equal((store.db.prepare('SELECT revision FROM mode4_graphs WHERE run_id=?').get(baseline.id) as any).revision, 1);
+  } finally { store.close(); f.cleanup(); }
+  const g = fixture({ mode4MaxNodes: 3, mode4SweepEnabled: true }), s = new Store(g.config), c = new Context(), l = new Leaves(s);
+  try {
+    c.plans.set('Compose budget', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    l.sweepOn.add('Build A');
+    const run = await new Mode4Controller(s, c, l).run(s.registerProject(g.repo), 'Compose budget', 'exhausted');
+    assert.equal(run.state, 'FAILED');
+    assert.equal((s.db.prepare('SELECT COUNT(*) AS n FROM mode4_nodes WHERE parent_run_id=?').get(run.id) as any).n, 3);
+  } finally { s.close(); g.cleanup(); }
+});
+
+test('integration failure creates scoped repair and required recheck without erasing failed child', async () => {
+  const f = fixture(), store = new Store(f.config), context = new Context(), leaves = new Leaves(store);
+  try {
+    context.plans.set('Compose repair', { nodes: [work('a', 'Build A'), work('b', 'Build B'), integration('a', 'b')] });
+    leaves.fail.add('Integrate outputs'); leaves.repairOn.add('Integrate outputs');
+    const run = await new Mode4Controller(store, context, leaves).run(store.registerProject(f.repo), 'Compose repair', 'repair');
+    assert.equal(run.state, 'SATISFIED');
+    const nodes = store.db.prepare('SELECT node_key, state, required FROM mode4_nodes WHERE parent_run_id=?').all(run.id) as any[];
+    assert.deepEqual(nodes.slice(-2).map(n => n.state), ['SATISFIED', 'SATISFIED']);
+    assert.equal(nodes.find(n => n.node_key === 'integration').state, 'FAILED');
+    assert.equal(nodes.find(n => n.node_key === 'integration').required, 0);
+    assert.equal((store.db.prepare('SELECT revision FROM mode4_graphs WHERE run_id=?').get(run.id) as any).revision, 2);
+    assert.equal(leaves.completed.at(-1)?.startsWith('Recheck integrated'), true);
+  } finally { store.close(); f.cleanup(); }
+});
