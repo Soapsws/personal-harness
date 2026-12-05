@@ -49,14 +49,14 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
 const time = (date: string) => new Date(date).toLocaleTimeString();
 const modeName = (mode:number|null) => ({1:'DIRECT',2:'REVIEW',3:'ADVERSARIAL',4:'COMPOSITION'}[mode??0]??'MOCK');
-const modeTone = (mode:number|null) => ({1:'tone-cyan',2:'tone-violet',3:'tone-amber',4:'tone-blue'}[mode??0]??'tone-green');
+const modeTone = (mode:number|null) => ({1:'tone-yellow',2:'tone-blue',3:'tone-orange',4:'tone-cyan'}[mode??0]??'tone-green');
 const eventTone = (type:string) => {
   const category=type.split('.')[0];
   if(category==='run' && /error|interrupt/.test(type))return 'tone-danger';
-  if(['run','task','routing','loop'].includes(category))return 'tone-cyan';
-  if(['review','thread','mode2'].includes(category))return 'tone-violet';
-  if(['adversarial','energy','mode3','human','context'].includes(category))return 'tone-amber';
-  if(['resource','backend','mode4'].includes(category))return 'tone-blue';
+  if(['run','task','routing','loop'].includes(category))return 'tone-yellow';
+  if(['review','thread','mode2'].includes(category))return 'tone-blue';
+  if(['adversarial','energy','mode3','human','context'].includes(category))return 'tone-orange';
+  if(['resource','backend','mode4'].includes(category))return 'tone-cyan';
   if(['artifact','candidate','memory','mock','fixture'].includes(category))return 'tone-green';
   return 'tone-muted';
 };
@@ -247,7 +247,8 @@ function ConversationPanel() {
     </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Follow-up linked to scope change {short(sourceAmendmentId)}. The source run must be terminal.</small>
       <button className="subtle" onClick={()=>set({draftSourceAmendmentId:null})}>Remove link</button></div>}
     <textarea aria-label="Task request" placeholder="Describe work to perform in the selected repository" value={prompt}
-      onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
+      onChange={e=>setPrompt(e.target.value)}/><div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
+      aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="mock">Mock demonstration</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
       <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
@@ -328,7 +329,7 @@ function EventPanel() {
         className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
         onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time>
         <span className={`protocol ${eventTone(event.type)}`}>{event.type}</span>
-        <small className={`protocol ${event.source==='mock'?'tone-green':event.source==='engine'?'tone-muted':'tone-blue'}`}>{event.source}</small></button>; })}
+        <small className={`protocol ${event.source==='mock'?'tone-green':event.source==='engine'?'tone-muted':'tone-cyan'}`}>{event.source}</small></button>; })}
     </div></div>{selected && <div className="event-detail"><div><strong>{selected.type}</strong><button className="subtle"
       aria-label="Close event detail" onClick={()=>setSelectedId(null)}>×</button></div>
       <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {selected.source}</small>
@@ -383,7 +384,7 @@ function InspectorPanel() {
       <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
       {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}
     {!!inspection?.invocations.length && <><div className="section-label">RECENT AGENTS</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
-      <span className="tone-violet">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
+      <span className="tone-blue">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
     {primary?.candidateCommit && <div className="metric"><span>CANDIDATE</span><code>{short(primary.candidateCommit)}</code></div>}</>:
     <div className="empty">Select a run to inspect its tasks and evidence.</div>}</div>;
 }

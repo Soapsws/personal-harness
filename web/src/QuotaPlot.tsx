@@ -15,12 +15,12 @@ export default function QuotaPlot({samples}:{samples:Array<{at:string;sampleJson
   useEffect(()=>{
     if(!host.current || series.points.length<2)return;
     const element=host.current;
-    const chart=new uPlot({width:Math.max(200,element.clientWidth),height:130,
-      scales:{x:{time:true},y:{range:[0,100]}},axes:[{stroke:'#829caf',grid:{stroke:'#263a4a'}},
-        {stroke:'#829caf',grid:{stroke:'#263a4a'},values:(_u,values)=>values.map(value=>`${value}%`)}],
-      series:[{}, {label:`${series.id} used`,stroke:'#4dc4cf',width:2,fill:'rgba(77,196,207,.08)'}]},
+    const chart=new uPlot({width:Math.max(200,element.clientWidth),height:105,
+      scales:{x:{time:true},y:{range:[0,100]}},axes:[{stroke:'#a5a29a',grid:{stroke:'#302c25'}},
+        {stroke:'#a5a29a',grid:{stroke:'#302c25'},values:(_u,values)=>values.map(value=>`${value}%`)}],
+      series:[{}, {label:`${series.id} used`,stroke:'#ffae2b',width:2,fill:'rgba(255,174,43,.08)'}]},
       [series.points.map(row=>row.at),series.points.map(row=>row.used)],element);
-    const resize=new ResizeObserver(()=>chart.setSize({width:Math.max(200,element.clientWidth),height:130}));
+    const resize=new ResizeObserver(()=>chart.setSize({width:Math.max(200,element.clientWidth),height:105}));
     resize.observe(element);
     return ()=>{resize.disconnect();chart.destroy();};
   },[series]);

@@ -49,12 +49,12 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
         className:`graph-node mode-${item.selectedMode??'mock'} ${item.state.toLowerCase()} ${selectedKey===item.nodeKey?'selected':''}`};});
       const edges:Edge[]=visible.flatMap(item=>dependencies(item).filter(dep=>byKey.has(dep)&&!hidden.has(dep)).map(dep=>({
         id:`dependency:${dep}:${item.nodeKey}`,source:dep,target:item.nodeKey,type:'smoothstep',
-        style:{stroke:'#7f9295',strokeWidth:1.5}})));
+        style:{stroke:'#77b5ff',strokeWidth:1.5}})));
       if(runId){const rootId=`run:${runId}`;nodes.unshift({id:rootId,position:{x:20,y:40},
         data:{label:`Run ${runId.slice(0,8)} · ${runState??'unknown'}`},className:'graph-node graph-root'});
         for(const item of visible)if(!dependencies(item).some(dep=>byKey.has(dep)&&!hidden.has(dep)))edges.push({
           id:`hierarchy:${item.nodeKey}`,source:rootId,target:item.nodeKey,type:'smoothstep',
-          style:{stroke:'#687376',strokeDasharray:'4 4'}});}
+          style:{stroke:'#9a8358',strokeDasharray:'4 4'}});}
       return {nodes,edges};
     }
     const nodes:Node[]=tasks.map((task,index)=>({id:task.id,
@@ -74,6 +74,6 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
     <ReactFlow nodes={nodes} edges={edges} fitView
     onInit={instance=>{flow.current=instance;scheduleFit();}}
     nodesDraggable={false} nodesConnectable={false} onNodeClick={(_,node)=>onSelect(node.id)}>
-    <FitMeasuredNodes scheduleFit={scheduleFit}/><Background color="#222a2c" gap={20}/><Controls/></ReactFlow></div>:
+    <FitMeasuredNodes scheduleFit={scheduleFit}/><Background color="#28241d" gap={20}/><Controls/></ReactFlow></div>:
     <div className="empty">Select a run to view its execution graph.</div>;
 }
