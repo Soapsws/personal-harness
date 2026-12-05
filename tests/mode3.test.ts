@@ -169,6 +169,36 @@ test('Mode 3 search resume requires the latest answer and passing isolation', as
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 3 resumes a rejected checkpoint with a new worker candidate and independent review', async () => {
+  const f = fixture({ noProgressThreshold: 1 }); let store = new Store(f.config);
+  try {
+    class StalledBackend extends MockBackend {
+      override async implementCheckpoint({ workspacePath }: { workspacePath: string }) {
+        this.roles.push('worker'); this.workerRounds++;
+        writeFileSync(join(workspacePath, 'value.txt'), 'wrong\n');
+        return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+          summary: 'still wrong', checks: ['read value'], blocker: null };
+      }
+    }
+    const project = store.registerProject(f.repo);
+    const paused = await new Mode3Controller(store, new StalledBackend(), runner, () => {})
+      .run(project, 'Set correct value', 'resume-checkpoint');
+    assert.equal(paused.tasks[0].state, 'AWAITING_USER');
+    assert.equal(paused.tasks[0].reasonCode, 'verification_stalled');
+    const request = store.db.prepare('SELECT id FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 1')
+      .get(paused.tasks[0].id) as { id: string };
+    store.answerUser(request.id, 'Repair the failing value check.');
+    store.close(); store = new Store(f.config);
+    const backend = new MockBackend();
+    const resumed = await new Mode3Controller(store, backend, runner, () => {}).resume(paused.id);
+    assert.equal(resumed.tasks[0].state, 'SATISFIED');
+    assert.equal(resumed.tasks[0].id, paused.tasks[0].id);
+    assert.equal(backend.workerRounds, 1);
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM mode3_checkpoints WHERE approved=1").get() as any).n, 1);
+    assert.equal((store.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events').get() as any).n, 0);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 3 recycles blind and reviewer roles with separated handoff snapshots', async () => {
   const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 },
     threadRecycleInputTokens: 1000, threadRecycleMinCheckpoints: 1 });
