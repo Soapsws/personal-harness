@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "pnpm web:build && pnpm serve",
+    "app:build": "pnpm web:build && node --experimental-strip-types scripts/build-mac-app.ts",
     "spike": "node --experimental-strip-types src/spike.ts",
     "harness": "node --experimental-strip-types src/cli.ts",
     "serve": "node --experimental-strip-types src/serve.ts",

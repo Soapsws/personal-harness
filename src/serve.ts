@@ -9,7 +9,7 @@ const option = (name: string) => {
 
 async function main() {
   const port = Number(option('--port') ?? '8787');
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('invalid --port');
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('invalid --port');
   const store = new Store(loadConfig(option('--data-dir') ? { dataDir: option('--data-dir') } : {}));
   const { app, accessToken, shutdown } = await buildServer(store);
   try {

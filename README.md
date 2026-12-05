@@ -17,7 +17,9 @@ The suite uses temporary Git repositories and mock backends. A live run consumes
 
 ## Standalone terminal
 
-Start the single local supervisor:
+On this Mac, open `Personal Harness.app` from your personal Applications folder. It starts the local supervisor and opens the terminal in your browser. [Launcher details](docs/APP_LAUNCHER.md) describe data storage, shutdown and the local build.
+
+For development from a checkout, the equivalent command is:
 
 ```sh
 pnpm start
