@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, useNodesInitialized, type Node, type Edge, type ReactFlowInstance } from '@xyflow/react';
 
 type GraphItem={nodeKey:string;kind:string;state:string;dependenciesJson:string};
@@ -16,6 +16,8 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
   selectedKey:string|null;onSelect:(key:string)=>void}) {
   const container=useRef<HTMLDivElement>(null),flow=useRef<ReactFlowInstance<Node,Edge>|null>(null);
   const fitFrame=useRef(0);
+  const [collapsed,setCollapsed]=useState<Set<string>>(()=>new Set());
+  useEffect(()=>setCollapsed(new Set()),[runId]);
   const scheduleFit=useCallback(()=>{cancelAnimationFrame(fitFrame.current);
     fitFrame.current=requestAnimationFrame(()=>{fitFrame.current=requestAnimationFrame(()=>{
       void flow.current?.fitView({duration:0});});});},[]);
@@ -31,18 +33,26 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
         const level=Math.max(0,...dependencies(byKey.get(key)!).filter(dep=>byKey.has(dep)).map(dep=>depth(dep)+1));
         visiting.delete(key);depths.set(key,level);return level;};
       graph.forEach(item=>depth(item.nodeKey));
+      const dependents=new Map<string,string[]>();
+      for(const item of graph)for(const dep of dependencies(item))if(byKey.has(dep))
+        dependents.set(dep,[...(dependents.get(dep)??[]),item.nodeKey]);
+      const hidden=new Set<string>(),pending=[...collapsed].filter(key=>byKey.has(key));
+      while(pending.length){const key=pending.pop()!;
+        for(const child of dependents.get(key)??[])if(!hidden.has(child)){
+          hidden.add(child);pending.push(child);}}
+      const visible=graph.filter(item=>!hidden.has(item.nodeKey));
       const layerIndex=new Map<number,number>();
-      const nodes:Node[]=graph.map(item=>{const layer=depths.get(item.nodeKey)??0;
+      const nodes:Node[]=visible.map(item=>{const layer=depths.get(item.nodeKey)??0;
         const index=layerIndex.get(layer)??0;layerIndex.set(layer,index+1);return {id:item.nodeKey,
         position:{x:260+layer*260,y:40+index*130},
-        data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}`},
+        data:{label:`${item.nodeKey} · ${item.kind} · ${item.state}${collapsed.has(item.nodeKey)?' · collapsed':''}`},
         className:`graph-node ${item.state.toLowerCase()} ${selectedKey===item.nodeKey?'selected':''}`};});
-      const edges:Edge[]=graph.flatMap(item=>dependencies(item).filter(dep=>byKey.has(dep)).map(dep=>({
+      const edges:Edge[]=visible.flatMap(item=>dependencies(item).filter(dep=>byKey.has(dep)&&!hidden.has(dep)).map(dep=>({
         id:`dependency:${dep}:${item.nodeKey}`,source:dep,target:item.nodeKey,type:'smoothstep',
         style:{stroke:'#5ac1ca',strokeWidth:2}})));
       if(runId){const rootId=`run:${runId}`;nodes.unshift({id:rootId,position:{x:20,y:40},
         data:{label:`Run ${runId.slice(0,8)} · ${runState??'unknown'}`},className:'graph-node graph-root'});
-        for(const item of graph)if(!dependencies(item).some(dep=>byKey.has(dep)))edges.push({
+        for(const item of visible)if(!dependencies(item).some(dep=>byKey.has(dep)&&!hidden.has(dep)))edges.push({
           id:`hierarchy:${item.nodeKey}`,source:rootId,target:item.nodeKey,type:'smoothstep',
           style:{stroke:'#829bab',strokeDasharray:'5 4'}});}
       return {nodes,edges};
@@ -54,8 +64,14 @@ export default function GraphCanvas({tasks,graph,runId,runState,selectedKey,onSe
     const edges:Edge[]=tasks.filter(task=>task.parentId).map(task=>({
       id:`${task.parentId}-${task.id}`,source:task.parentId!,target:task.id}));
     return {nodes,edges};
-  },[tasks,graph,runId,runState,selectedKey]);
-  return nodes.length?<div ref={container} className="graph-canvas"><ReactFlow nodes={nodes} edges={edges} fitView
+  },[tasks,graph,runId,runState,selectedKey,collapsed]);
+  const canCollapse=selectedKey && nodes.some(node=>node.id===selectedKey) &&
+    graph.some(item=>dependencies(item).includes(selectedKey));
+  return nodes.length?<div ref={container} className="graph-canvas">
+    {canCollapse?<button type="button" className="graph-collapse" onClick={()=>setCollapsed(current=>{
+      const next=new Set(current);if(next.has(selectedKey))next.delete(selectedKey);else next.add(selectedKey);
+      return next;})}>{collapsed.has(selectedKey)?'Expand':'Collapse'} dependents</button>:null}
+    <ReactFlow nodes={nodes} edges={edges} fitView
     onInit={instance=>{flow.current=instance;scheduleFit();}}
     nodesDraggable={false} nodesConnectable={false} onNodeClick={(_,node)=>onSelect(node.id)}>
     <FitMeasuredNodes scheduleFit={scheduleFit}/><Background color="#223347" gap={20}/><Controls/></ReactFlow></div>:
