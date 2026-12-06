@@ -302,4 +302,4 @@ After these exercises, you should be able to answer: **Which project am I in? Wh
 | Optional Desktop MCP bridge invoked by Desktop | **Untested**; the adapter is built but not installed there. |
 | Better quality or lower model use than ordinary Codex | **Unknown**; no scored comparison has run. |
 
-The next checks are specified in the [file access test plan](FILE_ACCESS_TEST_PLAN.md). The underlying design and evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md). You can use this guide without reading those engineering reports.
+The next checks are specified in the [file access test plan](FILE_ACCESS_TEST_PLAN.md). The [evaluation plan](M10_EVAL_PLAN.md) starts with an independently checked, complete installed-app Mode 1 task before any comparative benchmark. The underlying design and evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), and [Desktop adapter status](M9_WORKING.md). You can use this guide without reading those engineering reports.

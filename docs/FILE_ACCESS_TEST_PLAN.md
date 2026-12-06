@@ -1,6 +1,6 @@
 # File access and Desktop comparison: tests to perform
 
-**Status: planned, not executed.** This is a test protocol, not evidence that Personal Harness already matches Codex Desktop. The owner has asked for no further live model runs yet. Run the no-model checks first; wait for a separate instruction before any live Ask, Mode 1–4, or Desktop comparison turn.
+**Status: planned, not executed.** This is a test protocol, not evidence that Personal Harness already matches Codex Desktop. The owner has asked for no further live model runs yet. Run the no-model checks first; wait for a separate instruction before any live Ask, Mode 1–4, or Desktop comparison turn. The installed-app Mode 1 vertical slice in [M10_EVAL_PLAN.md](M10_EVAL_PLAN.md) is the prerequisite for broader file-access and comparative claims.
 
 ## Goal and result labels
 

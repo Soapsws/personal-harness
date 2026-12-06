@@ -64,6 +64,6 @@ CLI live commands include `mode1-run`, `mode2-run`, `mode3-run` and `mode4-run` 
 
 ## Evaluation fixture and limits
 
-`pnpm eval:fixture --out .local/eval-ledger` creates a clean Git example from [examples/ledger](examples/ledger) and prints the commit and tree hash. Its public tests are infrastructure checks, not held-out task scoring. The [evaluation protocol](docs/M10_EVAL_PLAN.md) specifies matched baselines, independent ground truth, feature isolation and contamination reporting. Scored live comparisons have not run.
+`pnpm eval:fixture --out .local/eval-ledger` creates a clean Git example from [examples/ledger](examples/ledger) and prints the commit and tree hash. Its public tests are infrastructure checks, not held-out task scoring. The [evaluation protocol](docs/M10_EVAL_PLAN.md) now starts with an installed-app, independently verified Mode 1 vertical slice before matched baselines, held-out scoring, and feature ablations. That slice and the scored live comparisons have not run.
 
 See [Milestone 8 evidence](docs/M8_WORKING.md) for terminal/browser validation and measured synthetic throughput. A combined terminal-to-live-implementation smoke, browser process CPU/total memory, actual Desktop MCP invocation, and live quality comparisons remain unverified. No external notification channel is configured.
