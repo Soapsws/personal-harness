@@ -1,6 +1,6 @@
 # File access and Desktop comparison: tests to perform
 
-**Status: planned, not executed.** This is a test protocol, not evidence that Personal Harness already matches Codex Desktop. The owner has asked for no further live model runs yet. Run the no-model checks first; wait for a separate instruction before any live Ask, Mode 1–4, or Desktop comparison turn. The installed-app Mode 1 vertical slice in [M10_EVAL_PLAN.md](M10_EVAL_PLAN.md) is the prerequisite for broader file-access and comparative claims.
+**Status: partially executed on 2026-12-06.** The observed results, run IDs, failures, and limits are in [FILE_ACCESS_TEST_RESULTS_2026-12-06.md](FILE_ACCESS_TEST_RESULTS_2026-12-06.md). The tables below retain the original procedures and pre-run expectations. The owner subsequently authorized automated live tests; the earlier no-live-runs hold no longer applies. Desktop comparison C1–C6 remains unexecuted.
 
 ## Goal and result labels
 
@@ -30,11 +30,11 @@ Create these under a temporary test root that contains no personal data. Record 
 
 Stop Phase A if a fixture path unexpectedly resolves to a real repository or a permission prompt concerns an app other than the selected helper.
 
-## Phase B: live Personal Harness file tests (deferred)
+## Phase B: live Personal Harness file tests
 
 These tests consume model quota. Use the same modest model and reasoning choice for comparable trials. Begin each with a fresh conversation unless the case explicitly tests history. Record whether a worker used command/file tools or the optional Mac MCP tool.
 
-| ID | Procedure | Pass condition | Current status |
+| ID | Procedure | Pass condition | Pre-run status (see results report) |
 | --- | --- | --- | --- |
 | B1 · read registered file | In `repo-a`, Ask for the exact content and hash of `scope.txt`; select no external tools. | Response matches the file; Events show which tool/read path supplied it; no file changed. | **Untested from installed app.** |
 | B2 · write candidate | Run Mode 1 in clean `repo-a` to change one known line in `scope.txt`. | Candidate diff contains only that line; original checkout hash is unchanged before apply. | **Mode 1 controller tested in development; installed-app end to end untested.** |
