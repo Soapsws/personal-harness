@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 if(process.platform!=='darwin')throw new Error('macOS is required to build the launcher application');
 const project=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const dist=join(project,'dist'),target=join(dist,'Personal Harness.app');
+const helperTarget=join(dist,'Open Computer Use.app');
 const staging=join(dist,`.Personal Harness.build-${process.pid}.app`);
 const moduleCache=join(dist,`.swift-module-cache-${process.pid}`);
 const iconset=join(dist,`.PersonalHarness-${process.pid}.iconset`);
@@ -78,6 +79,10 @@ try{
   execFileSync('/usr/bin/codesign',['--verify','--strict',staging],{stdio:'inherit'});
   if(existsSync(target))rmSync(target,{recursive:true,force:true});
   renameSync(staging,target);
+  const helperSource=join(project,'node_modules','@opensymph','open-computer-use',
+    'dist','Open Computer Use.app');
+  if(existsSync(helperTarget))rmSync(helperTarget,{recursive:true,force:true});
+  cpSync(helperSource,helperTarget,{recursive:true,dereference:true});
   rmSync(moduleCache,{recursive:true,force:true});
-  console.log(`Built ${target}`);
+  console.log(`Built ${target} and ${helperTarget}`);
 }catch(error){rmSync(staging,{recursive:true,force:true});rmSync(moduleCache,{recursive:true,force:true});rmSync(iconset,{recursive:true,force:true});throw error;}

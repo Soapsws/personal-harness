@@ -17,7 +17,11 @@ const studioPath = () => [
   join(process.env.HOME ?? '', 'Applications/RobloxStudio.app/Contents/MacOS/StudioMCP')
 ].find(runnable);
 const browserPath = () => join(root, 'node_modules/.bin/playwright-mcp');
-const macPath = () => join(root, 'node_modules/.bin/open-computer-use');
+// Keep the native app outside Personal Harness.app. macOS attributes Screen
+// Recording requests from a nested app to the containing launcher.
+const standaloneMacPath = () => join(process.env.HOME ?? '', 'Applications',
+  'Open Computer Use.app', 'Contents', 'MacOS', 'OpenComputerUse');
+const macPath = standaloneMacPath;
 
 export function macPermissionStatus(): { accessibility: boolean | null; screenRecording: boolean | null } {
   const unknown={accessibility:null,screenRecording:null};
