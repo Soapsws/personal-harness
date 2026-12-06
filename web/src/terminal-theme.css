@@ -137,6 +137,11 @@ code, time { font-size: 10.5px; }
 .runtime-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
 .runtime-controls label { min-width: 0; color: #b8b4a9; font-size: 11px; }
 .runtime-controls select { display: block; width: 100%; margin-top: 3px; }
+.tool-list { border-top: 1px solid var(--line); }
+.tool-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); color: var(--ink); }
+.tool-row input { margin: 3px 0 0; accent-color: var(--label); }
+.tool-row span { min-width: 0; }
+.tool-row small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 .approval-row { padding: 7px 0; border-bottom: 1px solid var(--line); }
 .approval-row>div:first-child { color: var(--warning); }
 .approval-row pre { max-height: 130px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;

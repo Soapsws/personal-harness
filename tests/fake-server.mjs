@@ -7,7 +7,9 @@ const send = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') send({ id: msg.id, result: { platformOs: 'test' } });
-  else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: `thread-${nextThread++}` } } });
+  else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: {
+    id: `thread-${nextThread++}`, config: msg.params.config ?? null,
+    receivedHarnessFlag: Object.hasOwn(msg.params,'allowHarnessTools') } } });
   else if (msg.method === 'turn/start') {
     const turnId = `turn-${nextTurn++}`;
     send({ id: msg.id, result: { turn: { id: turnId } } });

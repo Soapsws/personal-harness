@@ -14,8 +14,9 @@ For a walkthrough of the installed app and every control, read the [user tutoria
 - **Mode 3 · adversarial:** baseline exploration, checkpoints, independent reviews, and tests from an isolated blind tester. The blind tester requires macOS `sandbox-exec` and a passing isolation canary.
 - **Mode 4 · composition:** a dependency graph of separately routed child runs and an independently checked integration result.
 - **Terminal controls:** conversations, local project and conversation folders, project instructions, model and reasoning selectors, image and text attachments, approval requests, installed app selection, account usage, live read-only Ask, run graph, event history, agents, resources, memory, tests, findings, interruption, safe resume or recovery where supported, candidate diff, and a separately confirmed apply action.
+- **Optional external tools:** the Runtime panel can attach a pinned isolated Playwright browser, Roblox Studio's built-in MCP server, or a pinned Open Computer Use Mac helper to the next Ask or implementation worker. Each has a no-model **Check** action. Routing, review, and blind-test roles receive no selected MCP tools.
 
-The individual live Mode 1–4 controller paths have been exercised in development. The new model, attachment, approval, and app controls have local protocol tests and read-only catalog checks, but no end-to-end live turn yet. The local conversation groups requests; coding roles do not inherit earlier chat messages automatically. Interactive connector prompts, arbitrary binary file attachments, and general Desktop browser or computer-use parity are not supported. The default worker sandbox is its Git worktree; optional user approvals can expand file or network access. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run. The owner has deferred further live model runs for now.
+The individual live Mode 1–4 controller paths have been exercised in development. The new model, attachment, approval, and app controls have local protocol tests and read-only catalog checks, but no end-to-end live turn yet. External browser, Studio, and Mac MCP handshakes passed from a separate App Server without a model turn; browser and Studio read-only discovery returned. Model-driven external actions and Mac control permissions remain untested. The local conversation groups requests; coding roles do not inherit earlier chat messages automatically. Interactive connector prompts, arbitrary binary file attachments, and general Desktop browser or computer-use parity are not supported. The default worker sandbox is its Git worktree; optional user approvals can expand file or network access. External tool actions can affect apps outside the Git worktree. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run. The owner has deferred further live model runs for now.
 
 ## Install and check
 
@@ -29,6 +30,8 @@ pnpm web:build
 ```
 
 The suite uses temporary Git repositories and mock backends. A live run consumes account quota. No code is applied to a primary checkout without a separate confirmed apply action.
+
+`pnpm tools:check` connects the configured external MCP servers without a model turn. It verifies that an unselected role has no MCP tools, checks each installed server, and makes only read-only browser/Studio discovery calls. It does not test Mac GUI action or grant macOS permissions.
 
 ## Standalone terminal
 

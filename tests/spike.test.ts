@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { AppServer } from '../src/spike.ts';
+import { validateToolIds } from '../src/tool-host.ts';
 
 test('correlates concurrent turns and collects their own messages', async () => {
   const server = new AppServer(process.execPath, [resolve('tests/fake-server.mjs')]);
@@ -57,4 +58,40 @@ test('passes settings and attachment once per thread while forwarding a user app
     assert.equal(permissions.scope,'turn');
     assert.deepEqual(permissions.permissions.network,{enabled:true});
   } finally { await server.close(); }
+});
+
+test('external tools reach only selected Ask and workspace-write threads', async () => {
+  const server = new AppServer(process.execPath, [resolve('tests/fake-server.mjs')]);
+  try {
+    await server.initialize();
+    server.configure({toolIds:['browser']});
+    const reviewer = await server.request('thread/start', {cwd:process.cwd(),sandbox:'read-only'});
+    const ask = await server.request('thread/start', {cwd:process.cwd(),sandbox:'read-only',allowHarnessTools:true});
+    const worker = await server.request('thread/start', {cwd:process.cwd(),sandbox:'workspace-write'});
+    assert.equal(reviewer.thread.config,null);
+    assert.equal(ask.thread.config.mcp_servers.harness_browser.args.includes('--isolated'),true);
+    assert.equal(worker.thread.config.mcp_servers.harness_browser.args.includes('--headless'),true);
+    assert.equal(ask.thread.receivedHarnessFlag,false);
+    assert.equal(worker.thread.receivedHarnessFlag,false);
+  } finally { await server.close(); }
+});
+
+test('connected apps are enabled only on Ask and worker threads', async () => {
+  const server = new AppServer(process.execPath, [resolve('tests/fake-server.mjs')]);
+  try {
+    await server.initialize();
+    server.configure({appId:'fixture-app'});
+    const reviewer=await server.request('thread/start',{sandbox:'read-only'});
+    const ask=await server.request('thread/start',{sandbox:'read-only',allowHarnessTools:true});
+    const worker=await server.request('thread/start',{sandbox:'workspace-write'});
+    assert.equal(reviewer.thread.config,null);
+    assert.deepEqual(ask.thread.config.features,{apps:true,plugins:true});
+    assert.deepEqual(worker.thread.config.features,{apps:true,plugins:true});
+  } finally { await server.close(); }
+});
+
+test('external tool selection rejects unknown and duplicate IDs', () => {
+  assert.deepEqual(validateToolIds([]),[]);
+  assert.throws(()=>validateToolIds(['browser','browser']),/invalid external tools/);
+  assert.throws(()=>validateToolIds(['unknown']),/invalid external tools/);
 });

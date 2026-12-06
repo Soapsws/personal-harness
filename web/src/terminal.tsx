@@ -18,6 +18,7 @@ type Attachment={id:string;name:string;mime:string;size:number};
 type Capabilities={models:Array<{model:string;displayName?:string;isDefault?:boolean;
   supportedReasoningEfforts?:Array<{reasoningEffort:string}>}>;
   apps:Array<{id:string;name:string;callable:boolean}>;rateLimits:any;usage:any;
+  localTools:Array<{id:'browser'|'studio'|'mac';name:string;installed:boolean;detail:string}>;
   errors:Record<string,string>};
 type Approval={id:string;runId:string;method:string;params:Record<string,unknown>;createdAt:string};
 type Artifact = {id:string;title:string;kind:string;version:number;status:string;summary:string;originKind:string;visibility:string;usageCount:number};
@@ -28,6 +29,8 @@ type View = { projectId: string | null; runId: string | null; conversationId:str
   selectedInvocationId:string|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
   model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
+  toolIds:Array<'browser'|'studio'|'mac'>;
+  toolChecks:Record<string,{status:string;toolCount:number}>;
   attachments:Attachment[];capabilities:Capabilities|null;approvals:Approval[];
   projectFolders:Folder[];conversationFolders:Folder[];
   conversations:ConversationSummary[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
@@ -38,7 +41,7 @@ const useView = create<View>((set) => ({ projectId: localStorage.getItem('harnes
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
   draft:'',draftSourceAmendmentId:null,executionMode:'mock',composerBusy:false,
-  model:'',effort:'',approvalPolicy:'never',appId:'',attachments:[],capabilities:null,approvals:[],
+  model:'',effort:'',approvalPolicy:'never',appId:'',toolIds:[],toolChecks:{},attachments:[],capabilities:null,approvals:[],
   projectFolders:[],conversationFolders:[],
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
@@ -303,12 +306,12 @@ function ConversationPanel() {
   const prompt=useView(v=>v.draft),sourceAmendmentId=useView(v=>v.draftSourceAmendmentId);
   const mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
   const model=useView(v=>v.model),effort=useView(v=>v.effort),approvalPolicy=useView(v=>v.approvalPolicy);
-  const appId=useView(v=>v.appId),attachments=useView(v=>v.attachments);
+  const appId=useView(v=>v.appId),toolIds=useView(v=>v.toolIds),attachments=useView(v=>v.attachments);
   const setPrompt=(draft:string)=>set({draft}),setMode=(executionMode:string)=>set({executionMode});
   const setBusy=(composerBusy:boolean)=>set({composerBusy});
   const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
   const options=()=>({...model?{model}:{},...effort?{effort}:{},approvalPolicy,
-    ...appId?{appId}:{},attachmentIds:attachments.map(item=>item.id)});
+    ...appId?{appId}:{},toolIds,attachmentIds:attachments.map(item=>item.id)});
   const addFiles=async(files:FileList|null)=>{
     if(!files?.length||!projectId)return;
     try{
@@ -382,7 +385,7 @@ function ConversationPanel() {
       {attachments.map(item=><button key={item.id} className="subtle" title={`${item.mime} · ${item.size} bytes`}
         onClick={()=>set({attachments:attachments.filter(row=>row.id!==item.id)})}>{item.name} ×</button>)}
       <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for worker access':'Decline worker access'}
-        {appId?` · ${appId}`:''}</span></div>
+        {appId?` · ${appId}`:''}{toolIds.length?` · ${toolIds.join(', ')}`:''}</span></div>
     <div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
       aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="mock">Mock</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
@@ -394,8 +397,11 @@ function ConversationPanel() {
 function RuntimePanel() {
   const capabilities=useView(v=>v.capabilities),model=useView(v=>v.model),effort=useView(v=>v.effort);
   const approvalPolicy=useView(v=>v.approvalPolicy),appId=useView(v=>v.appId);
+  const toolIds=useView(v=>v.toolIds);
+  const toolChecks=useView(v=>v.toolChecks);
   const approvals=useView(v=>v.approvals),set=useView(v=>v.set);
   const [refreshing,setRefreshing]=useState(false);
+  const [checking,setChecking]=useState<string|null>(null);
   const selected=capabilities?.models.find(item=>item.model===model)??
     capabilities?.models.find(item=>item.isDefault);
   const decide=async(id:string,decision:'accept'|'decline')=>{
@@ -403,6 +409,10 @@ function RuntimePanel() {
       method:'POST',body:JSON.stringify({decision})});await loadApprovals();}
     catch(error){set({error:String(error)});}
   };
+  const checkTool=async(id:string)=>{setChecking(id);try{
+    const result=await request<{status:string;toolCount:number}>(`/api/tools/${encodeURIComponent(id)}/check`);
+    set({toolChecks:{...useView.getState().toolChecks,[id]:result}});
+  }catch(error){set({error:String(error)});}finally{setChecking(null);}};
   return <div className="panel pad runtime-panel">
     <div className="section-label">Codex runtime <button className="tiny" disabled={refreshing}
       onClick={()=>{setRefreshing(true);void loadCapabilities().catch(error=>set({error:String(error)}))
@@ -420,6 +430,16 @@ function RuntimePanel() {
       <label>App<select aria-label="Connected app" value={appId} onChange={e=>set({appId:e.target.value})}>
         <option value="">None</option>{capabilities?.apps.filter(app=>app.callable).map(app=><option key={app.id}
           value={app.id}>{app.name}</option>)}</select></label></div>
+    <div className="section-label">External tools · next Ask or worker</div>
+    <div className="tool-list">{capabilities?.localTools?.map(tool=><label key={tool.id} className="tool-row">
+      <input type="checkbox" aria-label={tool.name} checked={toolIds.includes(tool.id)} disabled={!tool.installed}
+        onChange={e=>set({toolIds:e.target.checked?[...toolIds,tool.id]:toolIds.filter(id=>id!==tool.id)})}/>
+      <span>{tool.name}<small>{tool.installed?tool.detail:'Not installed'}</small></span>
+      <button className="tiny" type="button" disabled={!tool.installed||checking!==null}
+        onClick={e=>{e.preventDefault();void checkTool(tool.id);}}>{checking===tool.id?'Checking…':'Check'}</button>
+      {toolChecks[tool.id]&&<small>{toolChecks[tool.id].status} · {toolChecks[tool.id].toolCount} tools</small>}
+    </label>)}</div>
+    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. Selecting a tool gives that Ask or worker turn access to its actions, including external changes. Routing, review, and blind-test roles do not receive these tools.</p>
     <div className="section-label">Pending approvals {approvals.length}</div>
     {approvals.map(item=><div className="approval-row" key={item.id}>
       <div><code>{short(item.runId)}</code> · {item.method.includes('fileChange')?'File change':

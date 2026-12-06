@@ -72,6 +72,13 @@ try{
     '-O','-target',`${process.arch}-apple-macosx14.0`,
     join(project,'launcher/MacLauncher.swift'),'-o',join(contents,'MacOS/PersonalHarness')],{stdio:'inherit'});
   execFileSync('/usr/bin/codesign',['--force','--sign','-',node],{stdio:'inherit'});
+  const macHelper=join(service,'node_modules/@opensymph/open-computer-use/dist/Open Computer Use.app');
+  if(existsSync(macHelper)){
+    // The npm archive's native bundle has an invalid signature. Sign the copy
+    // inside staging before sealing the outer launcher; leave the source alone.
+    execFileSync('/usr/bin/codesign',['--force','--deep','--sign','-',macHelper],{stdio:'inherit'});
+    execFileSync('/usr/bin/codesign',['--verify','--strict',macHelper],{stdio:'inherit'});
+  }
   execFileSync('/usr/bin/codesign',['--force','--deep','--sign','-',staging],{stdio:'inherit'});
   execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',staging],{stdio:'inherit'});
   if(existsSync(target))rmSync(target,{recursive:true,force:true});

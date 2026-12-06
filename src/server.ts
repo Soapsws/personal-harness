@@ -23,7 +23,9 @@ import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import { readCodexCapabilities } from './codex-capabilities.ts';
 import { OrganizationService } from './organization.ts';
 import { AttachmentService } from './attachments.ts';
+import { validateToolIds } from './tool-host.ts';
 import { ApprovalBroker } from './approval-broker.ts';
+import { AppServer } from './spike.ts';
 import type { AgentBackend } from './core.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
@@ -74,16 +76,18 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     const model=body?.model as string|undefined,effort=body?.effort as string|undefined;
     const approvalPolicy=(body?.approvalPolicy??'never') as 'never'|'on-request';
     const appId=body?.appId as string|undefined;
+    const toolIds=validateToolIds(body?.toolIds);
     const attachmentIds=(body?.attachmentIds??[]) as string[];
     const input=attachments.inputs(projectId,attachmentIds);
     const instructions=(organization.projectDetails(projectId) as {instructions:string}).instructions;
-    return {options:{model,effort,approvalPolicy,appId,input,preamble:instructions},
+    return {options:{model,effort,approvalPolicy,appId,toolIds,input,preamble:instructions},
       record:{model:model??null,effort:effort??null,approvalPolicy,appId:appId??null,
-        attachmentIds,instructions}};
+        toolIds,attachmentIds,instructions}};
   };
   const restoreOptions=(record:Record<string,any>,projectId:string):CodexBackendOptions=>({
     model:record.model??undefined,effort:record.effort??undefined,
     approvalPolicy:record.approvalPolicy??'never',appId:record.appId??undefined,
+    toolIds:validateToolIds(record.toolIds),
     input:attachments.inputs(projectId,record.attachmentIds??[]),
     preamble:record.instructions??''
   });
@@ -197,6 +201,27 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   app.get('/api/codex/capabilities', async (_request,reply) => {
     try {return await readCodexCapabilities();}
     catch(error){return reply.code(503).send({error:String(error)});}
+  });
+  app.get('/api/tools/:id/check', async(request,reply)=>{
+    const id=(request.params as any).id;
+    try {
+      const [toolId]=validateToolIds([id]);
+      const names={browser:'harness_browser',studio:'harness_studio',mac:'harness_mac'};
+      const toolServer=new AppServer();
+      try {
+        await toolServer.initialize();
+        toolServer.configure({toolIds:[toolId]});
+        const thread=await toolServer.request('thread/start',{
+          cwd:process.cwd(),sandbox:'read-only',approvalPolicy:'never',allowHarnessTools:true
+        });
+        const status=await toolServer.request('mcpServerStatus/list',{
+          serverName:names[toolId],threadId:thread.thread.id,detail:'toolsAndAuthOnly'
+        },30000);
+        const entry=status?.data?.find((row:any)=>row.name===names[toolId]);
+        return {id:toolId,status:entry?.runtimeStatus??'missing',toolCount:Object.keys(entry?.tools??{}).length,
+          scope:'MCP handshake only; no model turn or GUI action'};
+      } finally {await toolServer.close();}
+    } catch(error){return reply.code(503).send({error:String(error)});}
   });
   app.get('/api/approvals', async (request,reply) => {
     const runId=(request.query as any)?.runId;

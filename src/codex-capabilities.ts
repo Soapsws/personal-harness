@@ -1,4 +1,5 @@
 import { AppServer } from './spike.ts';
+import { isolatedCodexArgs, localToolCatalog, type LocalTool } from './tool-host.ts';
 
 type CatalogModel = { model: string; displayName?: string; isDefault?: boolean;
   supportedReasoningEfforts?: Array<{reasoningEffort:string;description?:string}>;
@@ -7,11 +8,12 @@ type CatalogApp = {id:string;name:string;isAccessible?:boolean;isEnabled?:boolea
 
 export type CodexCapabilities = {
   models: CatalogModel[]; apps: Array<CatalogApp & {callable:boolean}>;
-  rateLimits: unknown; usage: unknown; errors: Record<string,string>;
+  localTools: LocalTool[]; rateLimits: unknown; usage: unknown; errors: Record<string,string>;
 };
 
 export async function readCodexCapabilities(open:()=>Promise<AppServer> = async()=>{
-  const server=new AppServer();await server.initialize();return server;
+  const server=new AppServer('codex',isolatedCodexArgs('codex',{withApps:true}));
+  await server.initialize();return server;
 }): Promise<CodexCapabilities> {
   const server=await open();
   try {
@@ -37,7 +39,7 @@ export async function readCodexCapabilities(open:()=>Promise<AppServer> = async(
       .filter((item:any)=>typeof item.id==='string')
       .map((item:any)=>({id:item.id,name:item.runtimeName||item.id,
         isAccessible:true,isEnabled:item.enabled===true,callable:item.callable===true}));
-    return {models,apps,rateLimits:values.rateLimits?.rateLimits??null,
+    return {models,apps,localTools:localToolCatalog(),rateLimits:values.rateLimits?.rateLimits??null,
       usage:values.usage??null,errors};
   } finally {await server.close();}
 }

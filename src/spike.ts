@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { UserInterruptionError } from './core.ts';
+import { isolatedCodexArgs, threadToolConfig, type ToolId } from './tool-host.ts';
 export { UserInterruptionError } from './core.ts';
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -16,7 +17,7 @@ export type ApprovalRequest = { method: string; params: Record<string, unknown> 
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel';
 export type TurnDefaults = { model?: string; effort?: string; input?: CodexInput[];
   approvalPolicy?: 'never' | 'on-request'; appId?: string; appName?: string;
-  preamble?: string };
+  preamble?: string; toolIds?: ToolId[] };
 
 export class AppServer {
   private proc: ChildProcessWithoutNullStreams;
@@ -36,8 +37,9 @@ export class AppServer {
   private attachedThreads = new Set<string>();
   private approvalEligibleThreads = new Set<string>();
 
-  constructor(executable = 'codex', args = ['app-server']) {
-    this.proc = spawn(executable, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(executable = 'codex', args?: string[]) {
+    this.proc = spawn(executable, args ?? (executable === 'codex' ? isolatedCodexArgs(executable) : ['app-server']),
+      { stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.on('error', error => this.diagnostics.push(`Spawn error: ${error.message}`));
     createInterface({ input: this.proc.stdout }).on('line', line => this.handleLine(line));
     createInterface({ input: this.proc.stderr }).on('line', line => this.diagnostics.push(line));
@@ -98,6 +100,21 @@ export class AppServer {
 
   private send(message: Rpc) { this.proc.stdin.write(`${JSON.stringify(message)}\n`); }
   request(method: string, params: Json = {}, timeoutMs = 20000): Promise<any> {
+    if (method === 'thread/start' && params && typeof params === 'object' && !Array.isArray(params)) {
+      const start = { ...params } as Record<string, Json>;
+      const allowTools = start.allowHarnessTools === true || start.sandbox === 'workspace-write';
+      delete start.allowHarnessTools;
+      if (allowTools && (this.defaults.toolIds?.length || this.defaults.appId)) {
+        const config = threadToolConfig(this.defaults.toolIds ?? []);
+        const existing = start.config && typeof start.config === 'object' && !Array.isArray(start.config)
+          ? start.config as Record<string,Json> : {};
+        start.config = { ...existing, ...config,
+          ...(this.defaults.appId ? { features: {
+            ...(existing.features && typeof existing.features === 'object' && !Array.isArray(existing.features)
+              ? existing.features : {}), apps:true, plugins:true } } : {}) } as Json;
+      }
+      params = start;
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} timed out`)); }, timeoutMs);

@@ -13,6 +13,7 @@
     "bench:terminal": "node --experimental-strip-types scripts/bench-terminal.ts",
     "serve:mock-fixture": "node --experimental-strip-types scripts/serve-mock-fixture.ts",
     "mcp:adapter": "node --experimental-strip-types src/mcp-adapter.ts",
+    "tools:check": "node --experimental-strip-types scripts/tool-host-smoke.ts",
     "eval:fixture": "node --experimental-strip-types scripts/create-eval-fixture.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
@@ -29,6 +30,8 @@
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@opensymph/open-computer-use": "1.3.0",
+    "@playwright/mcp": "0.0.86",
     "@tanstack/react-virtual": "^3.14.32",
     "@xyflow/react": "^13.0.3",
     "dockview": "^8.11.1",

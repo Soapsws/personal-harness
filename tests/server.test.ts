@@ -116,6 +116,10 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload:{message:'invalid ID',messageId:'../bad'}})).statusCode,400);
     assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
       payload:{projectId,request:'Should not launch',key:'invalid-mode',mode:9}})).statusCode,400);
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Should not launch',key:'invalid-tool',mode:'mock',toolIds:['unknown']}})).statusCode,400);
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Should not launch',key:'duplicate-tool',mode:'mock',toolIds:['browser','browser']}})).statusCode,400);
     assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM runs').get() as {n:number}).n,0);
     const message = await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Is the fixture ready?',messageId:'message-one'}});

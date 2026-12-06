@@ -29,14 +29,14 @@ The macOS app starts the supervisor on your computer and opens its control scree
 
 This is a working local application that uses the signed-in Codex account through its own local Codex App Server process for live work. It can list models, account usage, and installed callable apps from that process. Its projects and conversations are separate from this Desktop chat and Desktop's sidebar. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
 
-**Computer access is narrower than Codex Desktop's.** An implementation worker can run Codex command and file tools in its isolated Git worktree. The default approval setting declines requests to go beyond that sandbox; **Ask me** can present a worker's request for broader file or network access. The application does not reproduce Desktop's full set of permission and interactive tool prompts. A bounded live computer-use test from the separate App Server failed to open a hidden browser tab with `native pipe closed before response`, while Desktop computer use remained available. Do not rely on this app for whole-computer automation yet.
+**Computer access is still narrower than Codex Desktop's.** An implementation worker can run Codex command and file tools in its isolated Git worktree. The default approval setting declines requests to go beyond that sandbox; **Ask me** can present a worker's request for broader file or network access. The application does not reproduce Desktop's full set of permission and interactive tool prompts. A bounded live test of Desktop's computer-use tool from the separate App Server failed with `native pipe closed before response`. Personal Harness now offers separate, opt-in MCP tools for an isolated browser, Roblox Studio, and Mac apps. Their MCP handshakes passed without model turns; browser and Studio read-only discovery returned. A model-driven external action and Mac Accessibility/Screen Recording consent have **not** been tested. Do not rely on whole-computer automation yet.
 
 ### What it can access
 
 | Source | How it is used | Boundary to remember |
 | --- | --- | --- |
 | Your registered Git repository | Supplies files and history for a task; the supervisor creates a separate Git worktree for each run. | It does not register or search every repository on your computer automatically. |
-| Your request and conversation | Supplies the instructions for a run or a read-only Ask turn. | A conversation groups requests; it does not import this Codex Desktop chat. |
+| Your request and conversation | Supplies the instructions for a run or an Ask turn. Ask's file sandbox is read-only, but an explicitly selected external tool can act on its target. | A conversation groups requests; it does not import this Codex Desktop chat. |
 | Your signed-in Codex account | Supplies live model turns, model choices, installed app inventory, and quota or usage samples when reported. | Mock needs no model. Missing telemetry is shown as unknown. |
 | The harness's local records | Supplies prior run events, candidate evidence, artifacts, and optional memory for permitted roles. | Memory is scoped and filtered; several retrieval features are off by default. |
 
@@ -47,7 +47,7 @@ Installed apps exposed by App Server can be selected for a new Ask or task. This
 | Object | Meaning | Where you see it |
 | --- | --- | --- |
 | **Project** | A registered Git repository. It determines the source files available for a run. | Projects list and top bar |
-| **Conversation** | A group of requests and read-only discussion messages for a project. | Conversations list and Conversation panel |
+| **Conversation** | A group of requests and discussion messages for a project. | Conversations list and Conversation panel |
 | **Run** | One attempt to carry out a request. It has a state, mode, events, and possibly a candidate. | Runs list, Graph, Inspector |
 | **Task** | A unit of work inside a run. Mode 4 can create several dependent tasks and child runs. | Graph, Inspector, Events |
 | **Candidate** | A Git commit produced in an isolated worktree. It is separate from your original checkout until you apply it. | Inspector, Graph, Diff, Controls |
@@ -98,7 +98,7 @@ The **Conversation** panel has one request field and two action buttons:
 
 | Action | What it does | Model use | Code changes |
 | --- | --- | --- | --- |
-| **Ask (live)** | Starts a read-only Codex discussion about the selected project. Its answer appears in the conversation. | Yes | No implementation workflow |
+| **Ask (live)** | Starts a Codex discussion about the selected project. Its file sandbox is read-only; selected external tools can still change their target. Its answer appears in the conversation. | Yes | No repository implementation workflow |
 | **Run task** | Creates a run using the mode shown in the selector. | No for Mock; yes for Modes 1–4 | Possible in live modes, in an isolated worktree |
 
 The mode selector controls **Run task**. It does not turn **Ask (live)** into a mock action. A conversation can contain several requests and several runs. A new run is a new attempt, even if you write a similar request.
@@ -117,11 +117,28 @@ Open **Runtime** from the panel row. These controls apply when you next click **
 | **Reasoning** | Selects an effort supported by that model. **Model default** leaves effort to Codex. Changing model clears the effort selector. |
 | **Approvals** | **Decline requests** automatically declines requested command or file permissions. **Ask me** shows requests from implementation workers under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Read-only roles cannot receive an accepted permission through this control. |
 | **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. The app mention is offered to Ask and implementation workers, not independent reviewers or the blind tester. Some app workflows request interactive input or MCP elicitation that this client does not yet handle. Tool invocation has not been tested in a live turn. |
+| **External tools** | Opts the next Ask or implementation worker into an isolated browser, Roblox Studio, or Mac app MCP server. **Check** tests the MCP handshake without a model turn or GUI action. Routing, review, and blind-test roles receive no selected tools. |
 | **Account** | Shows account-wide quota and usage data returned by App Server, not a precise cost for the selected run. **Unknown** means the endpoint did not supply a usable value. **Refresh** reads the catalog again without making a model turn. |
 
 The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions.
 
 **Ask me** is an approval response mode for implementation workers. Reviewers and the blind tester remain read-only. An approval can expand a worker's default sandbox access, so inspect the command, working directory, requested permissions, and reason before allowing it. A worker may then act beyond its worktree; the separate candidate apply gate does not undo external effects of a command you approved. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
+
+### External tool choices
+
+In **Runtime**, select only the tools needed for the next request. The choices are independent of **App** mentions and do not change Desktop's MCP configuration:
+
+| Tool | Current setup | What **Check** proves | What remains unproven |
+| --- | --- | --- | --- |
+| **Isolated browser** | Pinned Playwright MCP opens a separate headless Chrome profile. It does not inherit your signed-in tabs. | The server connected and listed its tools; a no-model tab-list call returned in development. | A model-driven browse/action cycle and existing-tab extension workflow. |
+| **Roblox Studio** | Uses the Studio MCP executable already installed with Roblox Studio. In Studio, enable its MCP server. | The server connected and listed its tools; a no-model instance-list call returned in development. | A model-driven Studio edit and verification. |
+| **Mac apps** | Pinned Open Computer Use MCP helper. macOS Accessibility and Screen Recording consent will be needed for real control. | The server connected and listed its tools. | Permission onboarding, app observation/action, and reliability on a shared desktop. |
+
+The **Check** result is a connection check, not permission approval or proof that an action succeeded. Selecting a tool makes its actions available to that Ask or worker turn. An external app or browser action may change data outside the Git worktree even if the Codex file sandbox is read-only; Git candidate review and apply cannot undo it. Use a disposable target for an initial action. The current Runtime worker approval control does not intercept every MCP action.
+
+If macOS says **ChatGPT was prevented from modifying apps**, leave **App Management** unchanged. That setting governs app installation or modification by ChatGPT, not whether the Mac tool can observe and operate apps. Actual Mac control uses permissions such as **Accessibility** and **Screen Recording** for the helper process, which have not yet been granted or tested in this setup. The launcher build signs a staged copy of the helper because the signature in the published npm package fails verification; that local signature may require fresh consent after a rebuild.
+
+The selected tools are recorded with the request. They are enabled only in the selected Ask or workspace-write worker thread. The App Server starts with inherited MCP entries and built-in app/plugin tools disabled by default; read-only routing/review roles and the separate blind process do not receive the selected tool catalog. A no-model inventory check showed zero exposed MCP tools for an unselected role before and after selected tool threads. This is tool-catalog isolation evidence; a model-driven blind-role check remains outstanding.
 
 ### Attach an image or text file
 
@@ -264,6 +281,6 @@ After these exercises, you should be able to answer: **Which project am I in? Wh
 
 ## 11. What is still unproven
 
-The installed app's Mock workflow has been checked. Individual live Mode 1–4 controller paths have been exercised during development, but a full coding task launched from the installed app has not been verified. The optional Desktop MCP bridge is built but not installed or verified in Desktop. No scored comparison has shown that this system produces better results or uses less effort than ordinary Codex. Those are evaluation questions, not current capabilities.
+The installed app's Mock workflow has been checked. Individual live Mode 1–4 controller paths have been exercised during development, but a full coding task launched from the installed app has not been verified. External MCP servers have connected in no-model checks, but no model-driven browser, Studio, or Mac action has been verified. The optional Desktop MCP bridge is built but not installed or verified in Desktop. No scored comparison has shown that this system produces better results or uses less effort than ordinary Codex. Those are evaluation questions, not current capabilities.
 
 The underlying design and test evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md). You can use this guide without reading those engineering reports.
