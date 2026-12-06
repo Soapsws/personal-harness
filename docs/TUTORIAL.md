@@ -29,6 +29,8 @@ The macOS app starts the supervisor on your computer and opens its control scree
 
 This is a working local application that uses the signed-in Codex account through its own local Codex App Server process for live work. It can list models, account usage, and installed callable apps from that process. Its projects and conversations are separate from this Desktop chat and Desktop's sidebar. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
 
+**Computer access is narrower than Codex Desktop's.** An implementation worker can run Codex command and file tools in its isolated Git worktree. The default approval setting declines requests to go beyond that sandbox; **Ask me** can present a worker's request for broader file or network access. The application does not currently provide a verified general browser or desktop-app control workflow, and it does not reproduce Desktop's full set of permission and interactive tool prompts. Seeing an MCP server or connector in App Server's inventory does not prove a live run can use its external application. Do not rely on this app for whole-computer automation yet.
+
 ### What it can access
 
 | Source | How it is used | Boundary to remember |
