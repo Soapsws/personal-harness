@@ -2,6 +2,8 @@
 
 This guide is for **using the application**, from a first mock run to reading a complex run and deciding whether to apply its code. You do not need a terminal to follow the exercises. The exercises use **Mock**, which makes no model call and changes no repository files. Live Codex runs use your signed-in account; follow the controls below before starting one.
 
+**Evidence labels in this guide:** **Verified** means observed on the installed app or the named helper. **Development-tested** means an automated or development controller test passed, but the full installed-app route has not been shown. **Untested** means the path is implemented or offered but no end-to-end result has been observed. **Unknown** means even the effective result or boundary needs investigation. A visible control is not evidence that its entire workflow succeeds. The step-by-step [file access test plan](FILE_ACCESS_TEST_PLAN.md) lists the checks still to perform. No live model runs were started for that plan.
+
 ## 1. The system in one picture
 
 Think of Personal Harness as a supervisor around Codex:
@@ -29,18 +31,26 @@ The macOS app starts the supervisor on your computer and opens its control scree
 
 This is a working local application that uses the signed-in Codex account through its own local Codex App Server process for live work. It can list models, account usage, and installed callable apps from that process. Its projects and conversations are separate from this Desktop chat and Desktop's sidebar. An optional MCP bridge exists in the codebase, but it has not been installed or invoked from Desktop.
 
-**Computer access is still narrower than Codex Desktop's.** An implementation worker can run Codex command and file tools in its isolated Git worktree. The default approval setting declines requests to go beyond that sandbox; **Ask me** can present a worker's request for broader file or network access. The application does not reproduce Desktop's full set of permission and interactive tool prompts. A bounded live test of Desktop's own computer-use tool from the separate App Server failed with `native pipe closed before response`. Personal Harness offers separate, opt-in MCP tools for an isolated browser, Roblox Studio, and Mac apps. A model-driven browser action and read-only Studio discovery succeeded. The standalone Mac helper now has Accessibility and Screen Recording consent and completed direct read-only observation and a reversible Calculator key action. A model-driven Mac turn through Personal Harness remains unverified; do not assume full Desktop tool parity.
+**Computer access is still narrower than Codex Desktop's.** An implementation worker is configured to run Codex command and file tools in its isolated Git worktree (**development-tested**). The default approval setting declines requests to go beyond that sandbox; **Ask me** can present a worker's request for broader file or network access (**UI and protocol tested; external-path success untested**). The application does not reproduce Desktop's full set of permission and interactive tool prompts. A bounded live test of Desktop's own computer-use tool from the separate App Server failed with `native pipe closed before response`. Personal Harness offers separate, opt-in MCP tools for an isolated browser, Roblox Studio, and Mac apps. A model-driven browser action and read-only Studio discovery succeeded. The standalone Mac helper now has Accessibility and Screen Recording consent and completed direct read-only observation and a reversible Calculator key action (**verified directly**). A model-driven Mac turn through Personal Harness is **untested**; full Desktop tool parity is **not established**.
 
 ### What it can access
 
-| Source | How it is used | Boundary to remember |
+| Source | How it is used | Evidence and boundary |
 | --- | --- | --- |
-| Your registered Git repository | Supplies files and history for a task; the supervisor creates a separate Git worktree for each run. | It does not register or search every repository on your computer automatically. |
-| Your request and conversation | Supplies the instructions for a run or an Ask turn. Ask's file sandbox is read-only, but an explicitly selected external tool can act on its target. | A conversation groups requests; it does not import this Codex Desktop chat. |
-| Your signed-in Codex account | Supplies live model turns, model choices, installed app inventory, and quota or usage samples when reported. | Mock needs no model. Missing telemetry is shown as unknown. |
-| The harness's local records | Supplies prior run events, candidate evidence, artifacts, and optional memory for permitted roles. | Memory is scoped and filtered; several retrieval features are off by default. |
+| Your registered Git repository | Supplies files and history for a task; the supervisor creates a separate Git worktree for each run. | **Verified for Mock; development-tested for live modes.** A complete installed-app coding run remains **untested**. It does not register or search every repository automatically. |
+| Your request and conversation | Supplies the instructions for a run or an Ask turn. Ask's file sandbox is read-only, but an explicitly selected external tool can act on its target. | **Development-tested** for role routing; a conversation does not import this Codex Desktop chat. External-tool actions need their own evidence. |
+| Your signed-in Codex account | Supplies live model turns, model choices, installed app inventory, and quota or usage samples when reported. | Catalog and usage display **verified** in the installed app. Mock needs no model. Missing telemetry is shown as `unknown`. |
+| The harness's local records | Supplies prior run events, candidate evidence, artifacts, and optional memory for permitted roles. | Mock persistence and controller paths **verified/development-tested**; memory is scoped and filtered, with several retrieval features off by default. |
 
-Installed apps exposed by App Server can be selected for a new Ask or task. This does not import Desktop's chat history or project layout. The harness also does not push an accepted candidate to GitHub.
+Installed apps exposed by App Server can be selected for a new Ask or task (**selection verified; invocation in a live turn untested**). This does not import Desktop's chat history or project layout. The harness also does not push an accepted candidate to GitHub.
+
+### File access compared with Desktop
+
+**Verified current path:** register a clean **Git repository**, run Mock without file changes, and inspect the resulting records. **Development-tested path:** live workers edit isolated Git worktrees and produce reviewable candidate commits. **Untested from the installed app:** completing a live edit, approving a broader file permission, and applying that candidate end to end. **Unknown:** the effective read boundary for an arbitrary outside file and whether an approved outside write succeeds through this interface.
+
+An ordinary folder without Git is **not currently a supported project root** in Personal Harness. Multiple registered repositories are separate local projects; one run does **not** automatically receive all their files. A Mac helper can operate Finder, but that is a separate GUI path and does not prove ordinary-folder access through Codex file tools. The [test plan](FILE_ACCESS_TEST_PLAN.md) separates these cases and includes a matched Desktop comparison.
+
+Desktop's local projects can attach multiple folders, set a primary folder, and make project instructions available across chats. The primary folder also sets defaults for Git and discovery of `AGENTS.md`, skills, and `config.toml`; Desktop local environments can run worktree setup scripts and expose common actions. These are product features around the agent, not proof of a stronger file-editing model. Personal Harness has its own project instructions and folders but does not currently reproduce the whole Desktop project workflow. See the [official project documentation](https://learn.chatgpt.com/docs/projects) and [local environment documentation](https://learn.chatgpt.com/docs/environments/local-environment).
 
 ### The five objects you will encounter
 
@@ -156,7 +166,7 @@ Open **Projects**. **Project setup** lets you create a project folder, set a dis
 
 ## 4. Choose the right workflow
 
-The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you.
+The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you. Mock has been **verified in the installed app**. The live mode controllers are **development-tested**; a complete installed-app coding task is **untested**.
 
 | Mode | Work and acceptance gate | Good starting use |
 | --- | --- | --- |
@@ -281,6 +291,15 @@ After these exercises, you should be able to answer: **Which project am I in? Wh
 
 ## 11. What is still unproven
 
-The installed app's Mock workflow has been checked. Individual live Mode 1–4 controller paths have been exercised during development, but a full coding task launched from the installed app has not been verified. A model-driven browser action and read-only Studio discovery passed through the separate Personal Harness App Server. The standalone Mac helper has both permissions and completed direct observation and input tests; a model-driven Mac turn from Personal Harness remains unverified. The optional Desktop MCP bridge is built but not installed or verified in Desktop. No scored comparison has shown that this system produces better results or uses less effort than ordinary Codex. Those are evaluation questions, not current capabilities.
+| Capability or claim | Evidence status |
+| --- | --- |
+| Installed app starts, runs Mock, records evidence, and stops | **Verified.** |
+| Mode 1–4 controller paths and role isolation | **Development-tested.** A complete coding task launched from the installed app is **untested**. |
+| Model-driven isolated browser action and read-only Studio discovery | **Verified** through the separate Personal Harness App Server on disposable/read-only targets. A Studio edit is **untested**. |
+| Standalone Mac helper permissions, Finder observation, and Calculator input | **Verified directly.** A model-driven Mac turn from Personal Harness is **untested**. |
+| Approved read or write outside a registered repository | **Unknown** until the planned permission-boundary tests run. An outside write may bypass Git candidate review. |
+| Ordinary non-Git folder as a Personal Harness project root | **Unsupported by current registration code.** A future implementation and end-to-end test are needed. |
+| Optional Desktop MCP bridge invoked by Desktop | **Untested**; the adapter is built but not installed there. |
+| Better quality or lower model use than ordinary Codex | **Unknown**; no scored comparison has run. |
 
-The underlying design and test evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md). You can use this guide without reading those engineering reports.
+The next checks are specified in the [file access test plan](FILE_ACCESS_TEST_PLAN.md). The underlying design and evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), [Desktop adapter status](M9_WORKING.md), and [evaluation readiness](M10_EVAL_PLAN.md). You can use this guide without reading those engineering reports.
