@@ -110,13 +110,20 @@ export class CompositeService {
         const item = { root, source, worktree, commit: root.sourceCommit };
         prepared.push(item);
         const prefix = `${root.folderName}/`;
+        const replacements: Array<{ target: string; replacement: string }> = [];
         for (const changedPath of changed.filter(path => path.startsWith(prefix))) {
           const subpath = changedPath.slice(prefix.length);
           if (!subpath || subpath === '..' || subpath.startsWith(`..${sep}`) ||
               relative(root.folderName, changedPath).startsWith('..')) throw new Error('invalid combined path');
           const target = join(worktree, subpath), replacement = join(snapshot, changedPath);
-          if (existsSync(replacement)) { mkdirSync(dirname(target), { recursive: true }); cpSync(replacement, target, { force: true }); }
-          else rmSync(target, { recursive: true, force: true });
+          replacements.push({ target, replacement });
+        }
+        // Remove old shapes first: a file may become a directory, or the reverse.
+        for (const { target } of replacements) rmSync(target, { recursive: true, force: true });
+        for (const { target, replacement } of replacements.sort((a, b) => a.target.length - b.target.length)) {
+          if (!existsSync(replacement)) continue;
+          mkdirSync(dirname(target), { recursive: true });
+          cpSync(replacement, target, { recursive: true, force: true });
         }
         git(worktree, 'add', '-A');
         if (git(worktree, 'status', '--porcelain')) git(worktree, '-c', 'user.name=Personal Harness',

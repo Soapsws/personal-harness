@@ -61,5 +61,38 @@ test('one candidate edits two repositories and Apply advances both originals', a
       .run(combined.projectId, 'Create stray file', 'stray');
     assert.equal(stray.state, 'SATISFIED');
     assert.equal(apply.preview(stray.id).status, 'blocked');
+
+    class ReplaceFileWithDirectory extends MockModeBackend {
+      override async implementMode1(input: Parameters<MockModeBackend['implementMode1']>[0]) {
+        rmSync(join(input.workspacePath, folderA, 'a.txt'));
+        mkdirSync(join(input.workspacePath, folderA, 'a.txt'));
+        writeFileSync(join(input.workspacePath, folderA, 'a.txt', 'child'), 'nested\n');
+        return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+          summary: 'replaced file with directory', checks: ['checked nested file'], blocker: null };
+      }
+    }
+    const nested = await new Mode1Controller(store, new ReplaceFileWithDirectory(defaultMode1Decision))
+      .run(combined.projectId, 'Replace a.txt with a directory', 'nested');
+    const nestedPreview = apply.preview(nested.id);
+    assert.equal(nestedPreview.status, 'ready');
+    if (nestedPreview.status !== 'ready') throw new Error('nested preview unavailable');
+    apply.apply(nested.id, nestedPreview.head, nestedPreview.candidate, 'APPLY');
+    assert.equal(readFileSync(join(repoA, 'a.txt', 'child'), 'utf8'), 'nested\n');
+
+    class ReplaceDirectoryWithFile extends MockModeBackend {
+      override async implementMode1(input: Parameters<MockModeBackend['implementMode1']>[0]) {
+        rmSync(join(input.workspacePath, folderA, 'a.txt'), { recursive: true });
+        writeFileSync(join(input.workspacePath, folderA, 'a.txt'), 'flat\n');
+        return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+          summary: 'replaced directory with file', checks: ['checked flat file'], blocker: null };
+      }
+    }
+    const flat = await new Mode1Controller(store, new ReplaceDirectoryWithFile(defaultMode1Decision))
+      .run(combined.projectId, 'Replace a.txt directory with file', 'flat');
+    const flatPreview = apply.preview(flat.id);
+    assert.equal(flatPreview.status, 'ready');
+    if (flatPreview.status !== 'ready') throw new Error('flat preview unavailable');
+    apply.apply(flat.id, flatPreview.head, flatPreview.candidate, 'APPLY');
+    assert.equal(readFileSync(join(repoA, 'a.txt'), 'utf8'), 'flat\n');
   } finally { await server.shutdown(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });

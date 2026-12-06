@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArtifactRef, RoutingDecision } from './router.ts';
 import type { QuotaSample } from './resources.ts';
@@ -94,10 +94,24 @@ export function defaultMode1Decision(taskId: string): RoutingDecision {
 }
 
 export function candidateFingerprint(workspacePath: string) {
-  const status = execFileSync('git', ['-C', workspacePath, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
+  const status = execFileSync('git', ['-C', workspacePath, 'status', '--porcelain=v1', '-z', '--untracked-files=all'],
+    { encoding: 'utf8' });
   const diff = execFileSync('git', ['-C', workspacePath, 'diff', '--binary', 'HEAD'], { encoding: 'utf8' });
-  const files = status.split('\n').filter(Boolean).map(s => s.slice(3));
+  const entries = status.split('\0').filter(Boolean);
+  const files: string[] = [];
   const hash = createHash('sha256').update(status).update(diff);
-  for (const file of files) if (status.includes(`?? ${file}`)) hash.update(file).update(readFileSync(join(workspacePath, file)));
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i], file = entry.slice(3);
+    files.push(file);
+    if (entry.startsWith('?? ')) {
+      const path = join(workspacePath, file);
+      hash.update(file);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) hash.update('symlink').update(readlinkSync(path));
+      else if (stat.isFile()) hash.update(readFileSync(path));
+      else hash.update('unsupported-file-type');
+    }
+    if (/[RC]/.test(entry.slice(0, 2))) i++; // porcelain -z adds the original path after a rename/copy.
+  }
   return { files, digest: hash.digest('hex'), hasChanges: !!status.trim() };
 }
