@@ -21,6 +21,11 @@ export class Mode4CodexLeaves implements Mode4LeafExecutor {
     this.active.add(live);
     try {
       if(this.stopping)await live.interruptActiveTurns();
+      const request = input.integrationRequirement ?
+        `${input.request}\n\nOriginal integrated requirement: ${input.integrationRequirement}\n` +
+        `The accepted dependency edits are already present in this worktree. Verify the integrated result against ` +
+        `the original requirement. If it is correct, report your actual checks; no further file edit is required.` :
+        input.request;
       // The parent has already classified this scoped child. Reuse that immutable decision
       // under the actual child task ID while each leaf controller applies its own gates.
       const backend = new Proxy(live, { get(target, property) {
@@ -29,12 +34,12 @@ export class Mode4CodexLeaves implements Mode4LeafExecutor {
         return typeof value === 'function' ? value.bind(target) : value;
       } });
       const run = input.mode === 1
-        ? await new Mode1Controller(this.store, backend).run(input.projectId, input.request, input.key,
+        ? await new Mode1Controller(this.store, backend).run(input.projectId, request, input.key,
           undefined, input.baseCommit, input.minimumMode)
         : input.mode === 2
-          ? await new Mode2Controller(this.store, backend).run(input.projectId, input.request, input.key,
-            undefined, undefined, input.baseCommit, input.minimumMode)
-          : await new Mode3Controller(this.store, backend).run(input.projectId, input.request, input.key,
+          ? await new Mode2Controller(this.store, backend).run(input.projectId, request, input.key,
+            undefined, undefined, input.baseCommit, input.minimumMode, input.verificationOnly)
+          : await new Mode3Controller(this.store, backend).run(input.projectId, request, input.key,
             undefined, undefined, input.baseCommit, input.minimumMode);
       const task = run.tasks[0];
       const findings = input.mode === 2 ? this.store.openFindings(task.id).map(f => f.description) :

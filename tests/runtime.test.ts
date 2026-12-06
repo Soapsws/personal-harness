@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
@@ -146,7 +146,7 @@ test('schema version 1 state upgrades without losing runs', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 18);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='routing_decisions'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -161,7 +161,7 @@ test('schema version 2 adds review rounds and continuation counter', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 18);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='review_rounds'").get());
     assert.equal((store.db.prepare('PRAGMA table_info(loop_counters)').all() as any[]).some(c => c.name === 'continuation_count'), true);
   } finally { store.close(); f.cleanup(); }
@@ -177,7 +177,21 @@ test('schema version 4 adds independent invalid-test adjudication', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 18);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='mode3_invalid_tests'").get());
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('schema version 18 adds combined-project roots without losing projects', () => {
+  const f = fixture();
+  let store = new Store(loadConfig({ dataDir: f.dataDir }));
+  const projectId = store.registerProject(f.repo);
+  store.db.exec('DROP TABLE composite_roots; PRAGMA user_version = 18;');
+  store.close();
+  store = new Store(loadConfig({ dataDir: f.dataDir }));
+  try {
+    assert.equal(store.projectPath(projectId), realpathSync(f.repo));
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
+    assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='composite_roots'").get());
   } finally { store.close(); f.cleanup(); }
 });

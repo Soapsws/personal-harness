@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, closeSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, closeSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertTransition, newId, type ExecutionEvent, type ReasonCode, type TaskRecord, type TaskState } from './core.ts';
 import type { HarnessConfig } from './config.ts';
@@ -51,7 +51,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 18) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 19) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -343,6 +343,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS attachments_project ON attachments(project_id,created_at);
       PRAGMA user_version = 18;
     `);
+    if (version < 19) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS composite_roots (
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        source_project_id TEXT NOT NULL REFERENCES projects(id),
+        folder_name TEXT NOT NULL, source_commit TEXT NOT NULL,
+        PRIMARY KEY(project_id,source_project_id), UNIQUE(project_id,folder_name)
+      );
+      PRAGMA user_version = 19;
+    `);
   }
 
   transaction<T>(fn: () => T): T {
@@ -353,11 +362,33 @@ export class Store {
 
   registerProject(repoPath: string): string {
     const path = realpathSync(resolve(repoPath));
-    const root = execFileSync('git', ['-C', path, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
-    if (root !== path) throw new Error('project path must be a Git repository top level');
+    if (!statSync(path).isDirectory()) throw new Error('project path must be a directory');
     const existing = this.db.prepare('SELECT id FROM projects WHERE repo_path = ?').get(path) as any;
     if (existing) return existing.id;
+    let root: string | null = null;
+    try { root = execFileSync('git', ['-C', path, 'rev-parse', '--show-toplevel'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+    catch { /* A plain directory receives a local, separate Git history below. */ }
+    if (root && root !== path) throw new Error('project path must be a Git repository top level');
     const id = newId();
+    if (!root) {
+      const withinData = relative(path, realpathSync(this.config.dataDir));
+      if (withinData === '' || (withinData !== '..' && !withinData.startsWith(`..${sep}`) && !isAbsolute(withinData)))
+        throw new Error('cannot register a folder containing supervisor data');
+      const gitDir = join(this.config.dataDir, 'plain-folder-git', id);
+      try {
+        mkdirSync(join(this.config.dataDir, 'plain-folder-git'), { recursive: true });
+        execFileSync('git', ['init', '-q', `--separate-git-dir=${gitDir}`, path], { stdio: 'pipe' });
+        execFileSync('git', ['-C', path, 'add', '-A'], { stdio: 'pipe' });
+        execFileSync('git', ['-C', path, '-c', 'user.name=Personal Harness',
+          '-c', 'user.email=personal-harness@local.invalid', 'commit', '--allow-empty', '-qm',
+          'Initial local folder snapshot'], { stdio: 'pipe' });
+      } catch (error) {
+        rmSync(join(path, '.git'), { force: true });
+        rmSync(gitDir, { recursive: true, force: true });
+        throw new Error(`could not initialize local folder history: ${String(error)}`);
+      }
+    }
     this.db.prepare('INSERT INTO projects VALUES (?, ?, ?)').run(id, path, now());
     return id;
   }

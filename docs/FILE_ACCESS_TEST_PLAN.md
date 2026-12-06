@@ -1,6 +1,6 @@
 # File access and Desktop comparison: tests to perform
 
-**Status: partially executed on 2026-12-06.** The observed results, run IDs, failures, and limits are in [FILE_ACCESS_TEST_RESULTS_2026-12-06.md](FILE_ACCESS_TEST_RESULTS_2026-12-06.md). The tables below retain the original procedures and pre-run expectations. The owner subsequently authorized automated live tests; the earlier no-live-runs hold no longer applies. Desktop comparison C1–C6 remains unexecuted.
+**Status: partially executed on 2026-12-06.** The observed results, run IDs, repairs, and limits are in [FILE_ACCESS_TEST_RESULTS_2026-12-06.md](FILE_ACCESS_TEST_RESULTS_2026-12-06.md). The tables below retain the original procedures and pre-run expectations; ordinary-folder registration and combined-project Run/Apply were implemented after those expectations were written. The owner subsequently authorized automated live tests; the earlier no-live-runs hold no longer applies. Desktop comparison C1–C6 remains unexecuted.
 
 ## Goal and result labels
 

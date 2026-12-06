@@ -31,7 +31,8 @@ export interface Mode4ContextBackend {
 }
 export interface Mode4LeafExecutor {
   execute(input: { projectId: string; request: string; key: string; mode: 1 | 2 | 3;
-    baseCommit: string; decision: RoutingDecision; minimumMode?: Mode }): Promise<LeafResult>;
+    baseCommit: string; decision: RoutingDecision; minimumMode?: Mode; verificationOnly?: boolean;
+    integrationRequirement?: string }): Promise<LeafResult>;
   interruptActiveTurns?(): Promise<void>;
 }
 
@@ -248,7 +249,8 @@ export class Mode4Controller {
     const result = selected === 4
       ? await this.runGraph(projectId, node.request, key, snapshot, depth + 1, budget, undefined)
       : await this.leaves.execute({ projectId, request: node.request, key, mode: selected, baseCommit: snapshot,
-        decision, minimumMode });
+        decision, minimumMode, verificationOnly: node.kind === 'integration',
+        integrationRequirement: node.kind === 'integration' ? this.store.run(parentRunId).originalRequest : undefined });
     const child = this.store.run(result.runId);
     if (child.tasks[0].state !== result.state || child.tasks[0].candidateCommit !== result.commit ||
       (child.tasks[0].selectedMode !== null && child.tasks[0].selectedMode !== selected))

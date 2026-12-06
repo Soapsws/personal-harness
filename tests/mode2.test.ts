@@ -77,6 +77,27 @@ test('independent reviewer rejects first candidate and approves a repaired snaps
   } finally { store.close(); f.cleanup(); }
 });
 
+test('Mode 2 integration can review an unchanged accepted dependency snapshot', async () => {
+  const f = fixture(); const store = new Store(f.config);
+  class VerifyOnlyBackend extends MockMode2Backend {
+    override async implementMode2() {
+      this.roles.push('worker');
+      return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+        summary: 'verified upstream candidate', checks: ['checked exact value and repository diff'],
+        blocker: null, approach: 'verify without edits' };
+    }
+  }
+  try {
+    const base = f.git('rev-parse', 'HEAD');
+    const backend = new VerifyOnlyBackend([], [input => review(input, true)]);
+    const run = await new Mode2Controller(store, backend).run(store.registerProject(f.repo),
+      'Verify integrated requirements', 'verify-only', undefined, undefined, base, 2, true);
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal(run.tasks[0].candidateCommit, base);
+    assert.deepEqual(backend.roles, ['context', 'worker', 'reviewer']);
+  } finally { store.close(); f.cleanup(); }
+});
+
 test('Mode 2 pauses before context when quota reserve is reached', async () => {
   const f = fixture(); const store = new Store(f.config);
   try {

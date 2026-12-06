@@ -50,9 +50,16 @@ export class Mode2Controller {
     if (git(path, 'rev-parse', 'HEAD') !== commit) throw new Error('review snapshot commit mismatch');
     return path;
   }
-  private commitCandidate(workspace: string, runId: string, round: number, report: Record<string, unknown>) {
+  private commitCandidate(workspace: string, runId: string, round: number, report: Record<string, unknown>,
+    verificationOnly = false) {
     const fingerprint = candidateFingerprint(workspace);
-    if (!fingerprint.hasChanges) throw new Error('worker produced no candidate changes');
+    if (!fingerprint.hasChanges) {
+      if (!verificationOnly) throw new Error('worker produced no candidate changes');
+      const commit = git(workspace, 'rev-parse', 'HEAD');
+      this.store.checkpoint(report.taskId as string, 'candidate_pending',
+        { round, fingerprint, report, verificationOnly: true });
+      return { commit, fingerprint };
+    }
     this.store.checkpoint(report.taskId as string, 'candidate_pending', { round, fingerprint, report });
     git(workspace, 'add', '-A');
     git(workspace, '-c', 'user.name=Personal Harness', '-c', 'user.email=personal-harness@local.invalid',
@@ -63,7 +70,7 @@ export class Mode2Controller {
   }
 
   async run(projectId: string, request: string, key: string, ownerOverride?: Mode, onStagnation?: StagnationAdvice,
-    baseCommit?: string, minimumMode?: Mode) {
+    baseCommit?: string, minimumMode?: Mode, verificationOnly = false) {
     const created = this.store.createRun(projectId, request, key, 'mode2');
     if (created.reused) return this.store.run(created.runId);
     const { runId, taskId } = created;
@@ -127,7 +134,7 @@ export class Mode2Controller {
           this.store.transition(taskId, 'RUNNING', 'FAILED', 'worker_blocked');
           return this.store.run(runId);
         }
-        const { commit, fingerprint } = this.commitCandidate(workspace.path, runId, round, { ...worker, taskId });
+        const { commit, fingerprint } = this.commitCandidate(workspace.path, runId, round, { ...worker, taskId }, verificationOnly);
         this.store.setCandidateCommit(taskId, commit);
         this.store.recordMode2WorkerEvidence(taskId, commit, { worker, fingerprint });
         this.store.transition(taskId, 'RUNNING', 'VERIFYING');

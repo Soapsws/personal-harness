@@ -7,6 +7,8 @@ const object = (properties: Record<string, unknown>, required: string[] = []) =>
 
 export const commandSchemas = {
   registerProject: object({ repoPath: text(4096) }, ['repoPath']),
+  combineProjects: object({ projectIds: { type: 'array', items: text(200), minItems: 2,
+    maxItems: 8, uniqueItems: true } }, ['projectIds']),
   createFolder: object({kind:{enum:['projects','conversations']},projectId:text(200),
     parentId:text(100),name:text(80)},['kind','name']),
   updateFolder: object({name:text(80),parentId:{anyOf:[text(100),{type:'null'}]}},[]),

@@ -16,6 +16,7 @@ import { Mode3Controller } from './mode3-controller.ts';
 import { Mode4Controller } from './mode4.ts';
 import { Mode4CodexLeaves } from './mode4-codex-leaves.ts';
 import { ApplyService } from './apply.ts';
+import { CompositeService } from './composite.ts';
 import { runJanitorTick } from './janitor-runner.ts';
 import { ConversationService } from './conversations.ts';
 import { commandSchemas } from './api-contracts.ts';
@@ -25,6 +26,7 @@ import { OrganizationService } from './organization.ts';
 import { AttachmentService } from './attachments.ts';
 import { macPermissionStatus, validateToolIds } from './tool-host.ts';
 import { ApprovalBroker } from './approval-broker.ts';
+import { implementationCommandOutsideCandidate } from './approval-policy.ts';
 import { AppServer } from './spike.ts';
 import type { AgentBackend } from './core.ts';
 
@@ -93,6 +95,11 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   });
   const approvalHandler=(runId:string)=>async(request:Parameters<NonNullable<CodexBackendOptions['onApproval']>>[0])=>{
     const run=store.run(runId),taskId=run.tasks[0]?.id??null;
+    if (implementationCommandOutsideCandidate(run.tasks[0]?.phase ?? '', request)) {
+      store.appendEvent(run.projectId,runId,taskId,'approval.denied_outside_candidate','engine',
+        {method:request.method,reason:'implementation commands must stay inside the candidate worktree'});
+      return 'decline';
+    }
     store.appendEvent(run.projectId,runId,taskId,'approval.requested','codex',
       {method:request.method,params:request.params});
     const decision=await approvals.request(runId,request);
@@ -265,11 +272,16 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }catch(error){return reply.code(400).send({error:String(error)});}
   });
   app.get('/api/projects', async () => store.db.prepare(`SELECT p.id,p.repo_path AS repoPath,p.created_at AS createdAt,
-    o.folder_id AS folderId,o.display_name AS displayName,o.instructions
+    o.folder_id AS folderId,o.display_name AS displayName,o.instructions,
+    (SELECT COUNT(*) FROM composite_roots c WHERE c.project_id=p.id) AS rootCount
     FROM projects p LEFT JOIN project_organization o ON o.project_id=p.id
     ORDER BY p.created_at DESC`).all());
   app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
+    catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.post('/api/projects/combine', { schema: { body: commandSchemas.combineProjects } }, async (request, reply) => {
+    try { return new CompositeService(store).create((request.body as { projectIds: string[] }).projectIds); }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
   });
   app.patch('/api/projects/:id/organization',

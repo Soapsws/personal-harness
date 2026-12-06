@@ -1,6 +1,6 @@
 # personal-harness
 
-A local supervisor for Codex coding runs. It reads a registered Git repository, runs work in isolated Git worktrees, records the decisions and evidence, and leaves accepted code separate until you review and apply it. Its macOS launcher starts a local service and opens the control screen in your browser.
+A local supervisor for Codex coding runs. It registers a folder or Git repository, runs work in isolated Git worktrees, records decisions and evidence, and leaves accepted code separate until you review and apply it. Two registered repositories can be combined into one candidate workspace. Its macOS launcher starts a local service and opens the control screen in your browser.
 
 Live runs use your signed-in Codex account through a local App Server process. The harness reads available models, account usage and installed callable apps from that process. Its projects, folders, and conversations are local records; they do not import Codex Desktop chats or sidebar organization. The optional stdio MCP adapter has not been installed or invoked in Desktop.
 
@@ -16,7 +16,7 @@ For a walkthrough of the installed app and every control, read the [user tutoria
 - **Terminal controls:** conversations, local project and conversation folders, project instructions, model and reasoning selectors, image and text attachments, approval requests, installed app selection, account usage, live read-only Ask, run graph, event history, agents, resources, memory, tests, findings, interruption, safe resume or recovery where supported, candidate diff, and a separately confirmed apply action.
 - **Optional external tools:** the Runtime panel can attach a pinned isolated Playwright browser, Roblox Studio's built-in MCP server, or a pinned Open Computer Use Mac helper to the next Ask or implementation worker. Each has a no-model **Check** action. Routing, review, and blind-test roles receive no selected MCP tools.
 
-The individual live Mode 1–4 controller paths have been exercised in development. A model-driven browser turn navigated, clicked, and verified a disposable page; another turn listed open Roblox Studio instances. Selected external MCP calls can request approval in the Runtime panel. The standalone Mac helper now reports Accessibility and Screen Recording granted; its direct CLI observed Finder and sent a reversible Calculator key. A model-driven Mac turn from Personal Harness remains unverified. The local conversation groups requests; coding roles do not inherit earlier chat messages automatically. Interactive connector prompts other than MCP tool approval, arbitrary binary file attachments, and general Desktop browser or computer-use parity are not supported. The default worker sandbox is its Git worktree; optional user approvals can expand file or network access. External tool actions can affect apps outside the Git worktree. A complete coding task launched from the installed app has not been verified. No scored comparison against ordinary Codex has run.
+The individual live Mode 1–4 controller paths have been exercised in development; fresh disposable Mode 3 and Mode 4 runs also reached `SATISFIED`. A model-driven browser turn navigated, clicked, and verified a disposable page; another turn listed open Roblox Studio instances. Selected external MCP calls can request approval in Runtime. The Mac helper reports Accessibility and Screen Recording granted and has completed direct and model-driven actions on disposable targets. The local conversation groups requests; coding roles do not inherit earlier chat messages automatically. Interactive connector prompts other than MCP tool approval, arbitrary binary file attachments, and general Desktop browser or computer-use parity are not supported. Coding-run command escalations outside the candidate worktree are declined because they bypass review and Apply. External MCP actions can affect apps outside the Git worktree. A continuous native-launcher → UI Run → UI Apply trial remains untested. No scored comparison against ordinary Codex has run.
 
 ## Install and check
 
@@ -29,7 +29,7 @@ pnpm test
 pnpm web:build
 ```
 
-The suite uses temporary Git repositories and mock backends. A live run consumes account quota. No code is applied to a primary checkout without a separate confirmed apply action.
+The suite uses temporary folders, Git repositories, and mock backends. A live run consumes account quota. Candidate files are applied to an original checkout only after a separate confirmed Apply action.
 
 `pnpm tools:check` connects the configured external MCP servers without a model turn. It verifies that an unselected role has no MCP tools, checks each installed server, and makes only read-only browser/Studio discovery calls. It does not grant macOS permissions or perform a Mac GUI action; those were verified separately with the standalone helper.
 
@@ -43,7 +43,7 @@ For development from a checkout, the equivalent command is:
 pnpm start
 ```
 
-If starting from source, open the one-time loopback URL printed by the service. In the installed app, the launcher opens it for you. Register the absolute path to a Git repository's top level, create or choose a conversation, and select an explicit mode before **Run task**. The primary checkout must be clean for a coding run. For a no-model first check, leave **Mock** selected. **Ask (live)** and Modes 1–4 use the signed-in Codex account, so leave them unused while live runs are deferred. The service binds `127.0.0.1`, requires a per-process token, and keeps working if the browser tab closes. A restart preserves durable data but interrupts unfinished work for recovery. Source runs default to `~/.local/share/personal-harness`; the installed app stores state in `~/Library/Application Support/Personal Harness`.
+If starting from source, open the one-time loopback URL printed by the service. In the installed app, the launcher opens it for you. Register the absolute path to a folder or Git repository, create or choose a conversation, and select an explicit mode before **Run task**. A plain folder receives local Git history and a `.git` pointer. To edit two repositories in one candidate, register both and use **Project setup → Combine**. Source checkouts must be clean for a coding run. For a no-model first check, leave **Mock** selected. **Ask (live)** and Modes 1–4 use the signed-in Codex account. The service binds `127.0.0.1`, requires a per-process token, and keeps working if the browser tab closes. A restart preserves durable data but interrupts unfinished work for recovery. Source runs default to `~/.local/share/personal-harness`; the installed app stores state in `~/Library/Application Support/Personal Harness`.
 
 For a separate local data directory or port, use `pnpm serve --data-dir PATH --port PORT` after `pnpm web:build`.
 

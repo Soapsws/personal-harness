@@ -11,7 +11,7 @@ const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
 
-type Project = { id: string; repoPath: string; createdAt: string;folderId:string|null;
+type Project = { id: string; repoPath: string; createdAt: string;folderId:string|null;rootCount:number;
   displayName:string|null;instructions:string|null };
 type Folder={id:string;name:string;parentId:string|null;kind:'projects'|'conversations';projectId:string|null};
 type Attachment={id:string;name:string;mime:string;size:number};
@@ -212,6 +212,7 @@ function ProjectPanel() {
   const projectFolders=useView(v=>v.projectFolders),conversationFolders=useView(v=>v.conversationFolders);
   const runId = useView(v => v.runId), set = useView(v => v.set);
   const [path, setPath] = useState('');
+  const [combineId,setCombineId]=useState('');
   const [newProjectFolder,setNewProjectFolder]=useState(''),[newConversationFolder,setNewConversationFolder]=useState('');
   const [projectName,setProjectName]=useState(''),[projectInstructions,setProjectInstructions]=useState('');
   const [conversationTitle,setConversationTitle]=useState('');
@@ -225,6 +226,11 @@ function ProjectPanel() {
       await loadProjects(); set({ projectId: row.projectId, runId: null, conversationId:null }); setPath(''); }
     catch (error) { set({ error: String(error) }); }
   };
+  const combine=async()=>{if(!projectId||!combineId||projectId===combineId)return;
+    try{const row=await request<{projectId:string}>('/api/projects/combine',{
+      method:'POST',body:JSON.stringify({projectIds:[projectId,combineId]})});
+      await loadProjects();set({projectId:row.projectId,runId:null,conversationId:null});setCombineId('');
+    }catch(error){set({error:String(error)});}};
   const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
     method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
@@ -254,7 +260,7 @@ function ProjectPanel() {
   };
   const projectRow=(project:Project)=><button key={project.id} className={`row ${projectId===project.id?'active':''}`}
     onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}>
-    <strong>{project.displayName||project.repoPath.split('/').at(-1)}</strong><small>{project.repoPath}</small></button>;
+    <strong>{project.displayName||project.repoPath.split('/').at(-1)}</strong><small>{project.rootCount?`${project.rootCount} folders`:project.repoPath}</small></button>;
   const conversationRow=(item:ConversationSummary)=><div className="folder-item" key={item.id}>
     <button className={`row ${conversationId===item.id?'active':''}`}
       onClick={()=>{if(conversationId===item.id){const linked=latestConversationRunId(useView.getState().conversation);
@@ -264,12 +270,17 @@ function ProjectPanel() {
       onChange={e=>void moveConversation(item.id,e.target.value||null)}><option value="">No folder</option>
       {conversationFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
   </div>;
-  return <div className="panel pad"><div className="inline"><input aria-label="Repository path" placeholder="Repository path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
+  return <div className="panel pad"><div className="inline"><input aria-label="Folder path" placeholder="Folder path" title="Plain folders receive local Git history for candidate review and Apply" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
     <div className="section-label">Projects</div>
     {projects.filter(project=>!project.folderId).map(projectRow)}
     {projectFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
       {projects.filter(project=>project.folderId===folder.id).map(projectRow)}</div>)}
     <details className="compact-settings"><summary>Project setup</summary>
+      {selectedProject && !selectedProject.rootCount && <div className="inline"><select aria-label="Combine with project"
+        value={combineId} onChange={e=>setCombineId(e.target.value)}><option value="">Combine with…</option>
+        {projects.filter(project=>project.id!==projectId&&!project.rootCount).map(project=><option key={project.id}
+          value={project.id}>{project.displayName||project.repoPath.split('/').at(-1)}</option>)}</select>
+        <button disabled={!combineId} onClick={()=>void combine()}>Combine</button></div>}
       <div className="inline"><input aria-label="New project folder" placeholder="New folder" value={newProjectFolder}
         onChange={e=>setNewProjectFolder(e.target.value)}/><button disabled={!newProjectFolder.trim()}
         onClick={()=>void createFolder('projects',newProjectFolder)}>Add</button></div>
@@ -385,7 +396,7 @@ function ConversationPanel() {
         onChange={e=>{void addFiles(e.target.files);e.target.value='';}}/></label>
       {attachments.map(item=><button key={item.id} className="subtle" title={`${item.mime} · ${item.size} bytes`}
         onClick={()=>set({attachments:attachments.filter(row=>row.id!==item.id)})}>{item.name} ×</button>)}
-      <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for worker access':'Decline worker access'}
+      <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for tool approval':'Decline tool approval'}
         {appId?` · ${appId}`:''}{toolIds.length?` · ${toolIds.join(', ')}`:''}</span></div>
     <div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
       aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
@@ -427,7 +438,7 @@ function RuntimePanel() {
       <label>Reasoning<select aria-label="Reasoning effort" value={effort} onChange={e=>set({effort:e.target.value})}>
         <option value="">Model default</option>{selected?.supportedReasoningEfforts?.map(item=><option
           key={item.reasoningEffort} value={item.reasoningEffort}>{item.reasoningEffort}</option>)}</select></label>
-      <label>Worker approvals<select aria-label="Worker approval policy" value={approvalPolicy}
+      <label title="Coding commands cannot escalate outside the candidate. Selected external tools may request approval.">Worker approvals<select aria-label="Worker approval policy" value={approvalPolicy}
         onChange={e=>set({approvalPolicy:e.target.value as 'never'|'on-request'})}>
         <option value="never">Decline requests</option><option value="on-request">Ask me</option></select></label>
       <label>App<select aria-label="Connected app" value={appId} onChange={e=>set({appId:e.target.value})}>
