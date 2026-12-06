@@ -30,7 +30,8 @@ type View = { projectId: string | null; runId: string | null; conversationId:str
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
   model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
   toolIds:Array<'browser'|'studio'|'mac'>;
-  toolChecks:Record<string,{status:string;toolCount:number}>;
+  toolChecks:Record<string,{status:string;toolCount:number;
+    permissions?:{accessibility:boolean|null;screenRecording:boolean|null}}>;
   attachments:Attachment[];capabilities:Capabilities|null;approvals:Approval[];
   projectFolders:Folder[];conversationFolders:Folder[];
   conversations:ConversationSummary[]; conversation:Conversation|null; projects: Project[]; runs: Run[]; run: Run | null;
@@ -410,7 +411,9 @@ function RuntimePanel() {
     catch(error){set({error:String(error)});}
   };
   const checkTool=async(id:string)=>{setChecking(id);try{
-    const result=await request<{status:string;toolCount:number}>(`/api/tools/${encodeURIComponent(id)}/check`);
+    const result=await request<{status:string;toolCount:number;
+      permissions?:{accessibility:boolean|null;screenRecording:boolean|null}}>(
+        `/api/tools/${encodeURIComponent(id)}/check`);
     set({toolChecks:{...useView.getState().toolChecks,[id]:result}});
   }catch(error){set({error:String(error)});}finally{setChecking(null);}};
   return <div className="panel pad runtime-panel">
@@ -437,18 +440,23 @@ function RuntimePanel() {
       <span>{tool.name}<small>{tool.installed?tool.detail:'Not installed'}</small></span>
       <button className="tiny" type="button" disabled={!tool.installed||checking!==null}
         onClick={e=>{e.preventDefault();void checkTool(tool.id);}}>{checking===tool.id?'Checking…':'Check'}</button>
-      {toolChecks[tool.id]&&<small>{toolChecks[tool.id].status} · {toolChecks[tool.id].toolCount} tools</small>}
+      {toolChecks[tool.id]&&<small>{toolChecks[tool.id].status} · {toolChecks[tool.id].toolCount} tools
+        {toolChecks[tool.id].permissions&&` · Accessibility ${toolChecks[tool.id].permissions?.accessibility===true?'on':'missing'} · Screen Recording ${toolChecks[tool.id].permissions?.screenRecording===true?'on':'missing'}`}</small>}
     </label>)}</div>
-    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. Selecting a tool gives that Ask or worker turn access to its actions, including external changes. Routing, review, and blind-test roles do not receive these tools.</p>
+    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. App Server may ask approval for a selected tool action here, even when worker approvals are set to Decline requests. Some read-only tool calls do not prompt. Routing, review, and blind-test roles do not receive these tools.</p>
     <div className="section-label">Pending approvals {approvals.length}</div>
-    {approvals.map(item=><div className="approval-row" key={item.id}>
-      <div><code>{short(item.runId)}</code> · {item.method.includes('fileChange')?'File change':
+    {approvals.map(item=>{const meta=(item.params._meta??{}) as Record<string,unknown>;
+      return <div className="approval-row" key={item.id}>
+      <div><code>{short(item.runId)}</code> · {item.method.includes('mcpServer')?'External tool':
+        item.method.includes('fileChange')?'File change':
         item.method.includes('permissions')?'Additional access':'Command'}</div>
-      <pre>{[item.params.command,item.params.cwd,item.params.grantRoot,item.params.reason,
+      <pre>{[item.params.serverName,meta.tool_name,
+        meta.tool_params?JSON.stringify(meta.tool_params):null,
+        item.params.message,item.params.command,item.params.cwd,item.params.grantRoot,item.params.reason,
         item.params.permissions?JSON.stringify(item.params.permissions):null]
         .filter(Boolean).map(String).join('\n')||'Review request'}</pre>
       <div className="inline"><button onClick={()=>void decide(item.id,'accept')}>Allow once</button>
-        <button onClick={()=>void decide(item.id,'decline')}>Decline</button></div></div>)}
+        <button onClick={()=>void decide(item.id,'decline')}>Decline</button></div></div>})}
     <div className="section-label">Account</div>
     {capabilities ? <>
       <div className="metric"><span>Quota</span><code>{capabilities.rateLimits?.primary?.usedPercent??'unknown'}%</code></div>

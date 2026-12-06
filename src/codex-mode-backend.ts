@@ -238,7 +238,8 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
   async communicate(input: { projectPath: string; message: string;
     history: Array<{ role: string; content: string }> }) {
     const thread = await this.server.request('thread/start', {
-      cwd: input.projectPath, sandbox: 'read-only', approvalPolicy: 'never', allowHarnessTools: true
+      cwd: input.projectPath, sandbox: 'read-only',
+      approvalPolicy: this.options.toolIds?.length ? 'on-request' : 'never', allowHarnessTools: true
     });
     this.lastThreadId = thread.thread.id;
     const prompt = `You are the communicative agent for a local development harness. Answer the user's request clearly. ` +
@@ -253,7 +254,7 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Project: ${input.projectPath}\nRecent conversation: ${JSON.stringify(input.history.slice(-8))}\n` +
       `Current message: ${input.message}`;
     const turn = await this.server.turn(thread.thread.id, prompt, input.projectPath, 90000, 'never',
-      { outputSchema: conversationSchema, allowApp:true });
+      { outputSchema: conversationSchema, allowApp:true, allowHarnessTools:true });
     if (turn.status !== 'completed') throw new Error(`communicative turn ${turn.status}`);
     const parsed = finalJson(turn.messages);
     if (!parsed || typeof parsed !== 'object' || typeof (parsed as any).reply !== 'string' ||

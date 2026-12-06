@@ -19,6 +19,18 @@ const studioPath = () => [
 const browserPath = () => join(root, 'node_modules/.bin/playwright-mcp');
 const macPath = () => join(root, 'node_modules/.bin/open-computer-use');
 
+export function macPermissionStatus(): { accessibility: boolean | null; screenRecording: boolean | null } {
+  const unknown={accessibility:null,screenRecording:null};
+  if(process.platform!=='darwin'||!runnable(macPath()))return unknown;
+  const result=spawnSync(macPath(),['doctor','--no-ui'],{encoding:'utf8',timeout:15000,maxBuffer:65536});
+  if(result.error||result.status!==0)return unknown;
+  try{
+    const permissions=JSON.parse(result.stdout)?.permissions;
+    return {accessibility:typeof permissions?.accessibility==='boolean'?permissions.accessibility:null,
+      screenRecording:typeof permissions?.screen_recording==='boolean'?permissions.screen_recording:null};
+  }catch{return unknown;}
+}
+
 export function localToolCatalog(): LocalTool[] {
   return [
     { id: 'browser', name: 'Isolated browser', installed: runnable(browserPath()),

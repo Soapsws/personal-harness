@@ -77,6 +77,19 @@ export class AppServer {
           .catch(() => this.send({ id: msg.id, result: msg.method === 'item/permissions/requestApproval'
             ? {permissions:{},scope:'turn'} : { decision: 'decline' } }));
       }
+      else if (msg.method === 'mcpServer/elicitation/request') {
+        const selected = !!threadToolConfig(this.defaults.toolIds ?? [])?.mcp_servers[msg.params?.serverName];
+        const handler = selected && this.approvalEligibleThreads.has(msg.params?.threadId) &&
+          msg.params?.mode === 'form' && msg.params?._meta?.codex_approval_kind === 'mcp_tool_call'
+          ? this.approvalHandler : undefined;
+        void (handler ? handler({method:msg.method,params:msg.params ?? {}}) :
+          Promise.resolve('decline' as const))
+          .then(decision => this.send({id:msg.id,result:{
+            action:decision==='accept'||decision==='acceptForSession'?'accept':'decline',
+            content:null,_meta:null
+          }}))
+          .catch(() => this.send({id:msg.id,result:{action:'decline',content:null,_meta:null}}));
+      }
       else this.send({ id: msg.id, error: { code: -32000, message: 'Unsupported server request' } });
       this.events.push({ method: `request:${msg.method}`, threadId: msg.params?.threadId });
     } else if (typeof msg.id === 'number') {
@@ -139,7 +152,8 @@ export class AppServer {
     });
   }
   async turn(threadId: string, prompt: string, cwd: string, timeoutMs = 90000, approvalPolicy: 'never' | 'on-request' = 'never',
-    options: { sandboxPolicy?: Json; outputSchema?: Json; input?: CodexInput[]; allowApp?: boolean } = {}) {
+    options: { sandboxPolicy?: Json; outputSchema?: Json; input?: CodexInput[];
+      allowApp?: boolean; allowHarnessTools?: boolean } = {}) {
     if (this.interruptRequested) throw new UserInterruptionError();
     const messages: string[] = [];
     const listener = (msg: Rpc) => {
@@ -151,7 +165,8 @@ export class AppServer {
     const attach = !this.attachedThreads.has(threadId);
     const workerTurn = !!options.sandboxPolicy && typeof options.sandboxPolicy === 'object' &&
       !Array.isArray(options.sandboxPolicy) && options.sandboxPolicy.type === 'workspaceWrite';
-    const effectiveApprovalPolicy = workerTurn ? this.defaults.approvalPolicy ?? approvalPolicy : 'never';
+    const effectiveApprovalPolicy = this.defaults.toolIds?.length && (workerTurn || options.allowHarnessTools)
+      ? 'on-request' : workerTurn ? this.defaults.approvalPolicy ?? approvalPolicy : 'never';
     if (effectiveApprovalPolicy === 'on-request') this.approvalEligibleThreads.add(threadId);
     const started = await this.request('turn/start', {
       threadId, cwd, input: [{ type: 'text', text: `${this.defaults.preamble?

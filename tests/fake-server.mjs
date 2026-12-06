@@ -21,6 +21,15 @@ createInterface({ input: process.stdin }).on('line', line => {
       approval = { threadId: msg.params.threadId, turnId, kind:'permissions' };
       send({ id: 999, method: 'item/permissions/requestApproval', params: {
         ...approval,permissions:{network:{enabled:true},fileSystem:null},cwd:'/fixture',reason:'fixture' } });
+    } else if (msg.params.input[0].text === 'mcpApproval') {
+      approval = { threadId: msg.params.threadId, turnId, kind:'mcp',
+        approvalPolicy:msg.params.approvalPolicy };
+      send({ id: 999, method:'mcpServer/elicitation/request', params:{
+        threadId:msg.params.threadId,turnId,serverName:'harness_browser',
+        environmentId:null,mode:'form',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'browser_tabs'},
+        message:'Approve browser_tabs',
+        requestedSchema:{type:'object',properties:{}}
+      } });
     } else {
       const text=msg.params.input[0].text.startsWith('options') ? JSON.stringify({
         model:msg.params.model,effort:msg.params.effort,approvalPolicy:msg.params.approvalPolicy,
@@ -30,7 +39,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
   } else if (msg.id === 999 && approval) {
     send({ method: 'item/completed', params: { threadId: approval.threadId, turnId: approval.turnId, item: {
-      type: 'agentMessage', text: approval.kind==='permissions'?JSON.stringify(msg.result):msg.result.decision } } });
+      type: 'agentMessage', text: approval.kind==='permissions'||approval.kind==='mcp'
+        ?JSON.stringify(approval.kind==='mcp'?{...msg.result,approvalPolicy:approval.approvalPolicy}:msg.result)
+        :msg.result.decision } } });
     send({ method: 'turn/completed', params: { threadId: approval.threadId, turn: { id: approval.turnId, status: 'completed', error: null } } });
     approval = null;
   }

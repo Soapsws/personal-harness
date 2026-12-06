@@ -23,7 +23,7 @@ import { ResourceAdmissionError, ResourceService } from './resources.ts';
 import { readCodexCapabilities } from './codex-capabilities.ts';
 import { OrganizationService } from './organization.ts';
 import { AttachmentService } from './attachments.ts';
-import { validateToolIds } from './tool-host.ts';
+import { macPermissionStatus, validateToolIds } from './tool-host.ts';
 import { ApprovalBroker } from './approval-broker.ts';
 import { AppServer } from './spike.ts';
 import type { AgentBackend } from './core.ts';
@@ -219,6 +219,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         },30000);
         const entry=status?.data?.find((row:any)=>row.name===names[toolId]);
         return {id:toolId,status:entry?.runtimeStatus??'missing',toolCount:Object.keys(entry?.tools??{}).length,
+          ...(toolId==='mac'?{permissions:macPermissionStatus()}:{}),
           scope:'MCP handshake only; no model turn or GUI action'};
       } finally {await toolServer.close();}
     } catch(error){return reply.code(503).send({error:String(error)});}

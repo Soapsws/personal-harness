@@ -95,3 +95,24 @@ test('external tool selection rejects unknown and duplicate IDs', () => {
   assert.throws(()=>validateToolIds(['browser','browser']),/invalid external tools/);
   assert.throws(()=>validateToolIds(['unknown']),/invalid external tools/);
 });
+
+test('selected MCP calls request approval while unselected roles decline', async () => {
+  const server=new AppServer(process.execPath,[resolve('tests/fake-server.mjs')]);
+  try {
+    await server.initialize();
+    server.configure({toolIds:['browser']});
+    const requests:string[]=[];
+    server.onApproval(async request=>{requests.push(request.method);return 'accept';});
+    const ask=(await server.request('thread/start',{
+      sandbox:'read-only',allowHarnessTools:true})).thread.id;
+    const accepted=JSON.parse((await server.turn(ask,'mcpApproval',process.cwd(),10000,'never',
+      {allowHarnessTools:true})).messages[0]);
+    assert.equal(accepted.action,'accept');
+    assert.equal(accepted.approvalPolicy,'on-request');
+    assert.deepEqual(requests,['mcpServer/elicitation/request']);
+    const reviewer=(await server.request('thread/start',{sandbox:'read-only'})).thread.id;
+    const declined=JSON.parse((await server.turn(reviewer,'mcpApproval',process.cwd())).messages[0]);
+    assert.equal(declined.action,'decline');
+    assert.equal(requests.length,1);
+  } finally {await server.close();}
+});
