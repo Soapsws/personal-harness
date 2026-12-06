@@ -85,7 +85,8 @@ export class SandboxedTestRunner implements TestRunner {
     });
     if (run.error || run.signal) return { testId: test.id, kind: test.kind, outcome: 'error', summary: 'test runner unavailable or timed out' };
     const output = run.stdout + run.stderr;
-    const infrastructureError = run.status === 65 || /Operation not permitted|\bEPERM\b|sandbox_apply|sandbox-exec:/.test(output);
+    const infrastructureError = run.status === 65 ||
+      /Operation not permitted|\bEPERM\b|sandbox_apply|sandbox-exec:|ERR_MODULE_NOT_FOUND|ERR_UNKNOWN_FILE_EXTENSION|ReferenceError: test is not defined/.test(output);
     return { testId: test.id, kind: test.kind, outcome: run.status === 0 ? 'pass' : infrastructureError ? 'error' : 'fail',
       summary: `exit ${run.status}; ${infrastructureError ? 'sandbox or execution error; ' : ''}output hash ` +
         createHash('sha256').update(output).digest('hex') };

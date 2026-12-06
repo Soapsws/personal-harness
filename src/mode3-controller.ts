@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { candidateFingerprint, validateWorkerReport } from './mode1.ts';
 import { EnergyLedger } from './mode3-energy.ts';
@@ -105,6 +105,40 @@ export class Mode3Controller {
         { testId: test.id, kind: test.kind, objectiveId: test.objectiveId, targetScope: test.targetScope, sourceHash: hash });
     }
   }
+  private async portableTests(taskId: string, tests: AdversarialTest[]) {
+    const accepted: AdversarialTest[] = [], rejected: Array<{ testId: string; reason: string }> = [];
+    const task = this.store.task(taskId), run = this.store.run(task.runId);
+    const forbidden = [this.baselinePath!, this.store.config.dataDir, this.store.projectPath(run.projectId)];
+    const root = join(this.store.config.dataDir, 'mode3-test-preflight', taskId);
+    mkdirSync(root, { recursive: true });
+    for (const test of tests) {
+      if (this.store.db.prepare('SELECT 1 FROM mode3_tests WHERE task_id=? AND test_id=?').get(taskId, test.id)) {
+        accepted.push(test); continue;
+      }
+      let reason: string | null = forbidden.some(path => test.source.includes(path))
+        ? 'test source embeds a private absolute path; use paths relative to __adversarial__' : null;
+      const path = join(root, `${randomUUID()}.test.mjs`);
+      try {
+        if (!reason) {
+          writeFileSync(path, test.source);
+          const syntax = spawnSync(process.execPath, ['--check', path], { encoding: 'utf8', timeout: 5000 });
+          if (syntax.status !== 0) reason = 'test source does not parse as a Node module';
+        }
+        if (!reason && !this.runner) {
+          const outcome = await new SandboxedTestRunner(
+            [this.store.projectPath(run.projectId), this.store.config.dataDir], this.baselinePath)
+            .run(this.baselinePath!, test, join(root, randomUUID()));
+          if (outcome.outcome === 'error') reason = 'test cannot execute inside the candidate test sandbox';
+        }
+      } finally { rmSync(path, { force: true }); }
+      if (reason) {
+        rejected.push({ testId: test.id, reason });
+        this.store.appendEvent(run.projectId, task.runId, taskId, 'adversarial.test_rejected', 'engine',
+          { testId: test.id, reason });
+      } else accepted.push(test);
+    }
+    return { accepted, rejected };
+  }
   private allTests(taskId: string): AdversarialTest[] {
     return (this.store.db.prepare(`SELECT * FROM mode3_tests t WHERE task_id=? AND NOT EXISTS
       (SELECT 1 FROM mode3_invalid_tests i WHERE i.task_id=t.task_id AND i.test_id=t.test_id) ORDER BY rowid`).all(taskId) as any[])
@@ -205,6 +239,19 @@ export class Mode3Controller {
       .all(taskId, commit) as Array<{ kind: string; outcome: string }>;
     return rows.some(r => r.kind === 'unit' && r.outcome === 'pass') &&
       rows.some(r => r.kind === 'system' && r.outcome === 'pass') && !rows.some(r => r.outcome === 'fail' || r.outcome === 'error');
+  }
+  private exhaustedSearchSatisfied(taskId: string, commit: string, ledger: EnergyLedger) {
+    if (ledger.openDefects().length || this.openReviewFindings(taskId).length) return false;
+    const reviewed = this.store.db.prepare(`SELECT approved FROM mode3_checkpoints
+      WHERE task_id=? AND candidate_commit=? ORDER BY ordinal DESC LIMIT 1`).get(taskId, commit) as
+      { approved: number } | undefined;
+    if (reviewed?.approved !== 1) return false;
+    const rows = this.store.db.prepare(`SELECT r.outcome FROM mode3_test_runs r
+      WHERE r.task_id=? AND r.candidate_commit=? AND NOT EXISTS
+      (SELECT 1 FROM mode3_invalid_tests i WHERE i.task_id=r.task_id AND i.test_id=r.test_id)`)
+      .all(taskId, commit) as Array<{ outcome: string }>;
+    return rows.some(row => row.outcome === 'pass') &&
+      !rows.some(row => row.outcome === 'fail' || row.outcome === 'error');
   }
   private openReviewFindings(taskId: string): CheckpointReview['findings'] {
     return (this.store.db.prepare("SELECT evidence_json FROM review_findings WHERE task_id=? AND status='open'").all(taskId) as any[])
@@ -343,8 +390,12 @@ export class Mode3Controller {
       this.store.checkpoint(taskId, 'mode3_plan', { plan });
       const initialTestsResult = await initialTestsPromise;
       if ('error' in initialTestsResult) throw initialTestsResult.error;
-      const initialTests = validateTests(initialTestsResult.value.result);
+      const initialTestCheck = await this.portableTests(taskId, validateTests(initialTestsResult.value.result));
+      const initialTests = initialTestCheck.accepted;
       this.registerTests(taskId, initialTests, artifactPath);
+      if (initialTestCheck.rejected.length) adversaryGuidance =
+        `Rewrite rejected tests for the candidate sandbox: ${initialTestCheck.rejected.map(item =>
+          `${item.testId}: ${item.reason}`).join('; ')}.`;
       let round = 0, priorOutcomes: TestOutcome[] = [], lastReviewFindings: CheckpointReview['findings'] = [];
       for (const checkpoint of plan.checkpoints) {
         let approved = false;
@@ -616,13 +667,32 @@ export class Mode3Controller {
       this.store.checkpoint(taskId, 'mode3_search_round', { round });
       if (round > this.store.config.mode3MaxRounds) return this.pause(taskId, runId, 'budget_exhausted', 'Mode 3 search budget exhausted');
       await new HandoffService(this.store).recycleMode3RoleIfNeeded(taskId, 'adversary', this.baselinePath!, this.backend);
-      const nextTests = validateTests((await author(round, priorOutcomes, adversaryGuidance)).result);
-      adversaryGuidance = null;
+      const authoredTests = validateTests((await author(round, priorOutcomes, adversaryGuidance)).result);
+      const checked = await this.portableTests(taskId, authoredTests);
+      const nextTests = checked.accepted;
+      adversaryGuidance = checked.rejected.length ?
+        `Rewrite rejected tests for the candidate sandbox: ${checked.rejected.map(item =>
+          `${item.testId}: ${item.reason}`).join('; ')}.` : null;
       const priorCount = this.allTests(taskId).length;
       this.registerTests(taskId, nextTests, artifactPath);
       if (this.allTests(taskId).length === priorCount) {
         this.store.incrementCounter(taskId, 'adversarial', false, 'no_progress');
-        adversaryGuidance = await this.stagnationGuidance(taskId, 'adversarial', ledger, priorOutcomes, onStagnation);
+        if (authoredTests.length === 0 && onStagnation) {
+          adversaryGuidance = await this.stagnationGuidance(taskId, 'adversarial', ledger, priorOutcomes, onStagnation);
+          if (adversaryGuidance) continue;
+        }
+        const commit = this.store.task(taskId).candidateCommit!;
+        if (authoredTests.length === 0 && this.exhaustedSearchSatisfied(taskId, commit, ledger)) {
+          this.store.checkpoint(taskId, 'mode3_search_exhausted', { commit, energy: ledger.current(),
+            reason: 'blind tester reported no further useful tests; final evidence passed' });
+          this.store.transition(taskId, 'VERIFYING', 'SATISFIED', 'mode3_completed');
+          return this.store.run(runId);
+        }
+        if (checked.rejected.length) {
+          continue;
+        }
+        adversaryGuidance = authoredTests.length === 0 && onStagnation ? null :
+          await this.stagnationGuidance(taskId, 'adversarial', ledger, priorOutcomes, onStagnation);
         if (!adversaryGuidance)
           return this.pause(taskId, runId, 'verification_stalled', 'Blind tester produced no new tests while energy remained');
         continue;

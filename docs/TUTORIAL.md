@@ -166,7 +166,7 @@ Open **Projects**. **Project setup** lets you create a project folder, set a dis
 
 ## 4. Choose the right workflow
 
-The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you. Mock has been **verified in the installed app**. The live mode controllers are **development-tested**; a complete installed-app coding task is **untested**.
+The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you. Mock and a Mode 1 browser-driven Run/Apply were verified against the bundled service. One continuous native-launcher → Run → Apply trial remains untested.
 
 | Mode | Work and acceptance gate | Good starting use |
 | --- | --- | --- |
@@ -177,6 +177,8 @@ The selector offers Mock and four live modes. You choose one **before** starting
 | **Mode 4 · composition** | Decomposes broad work into dependent child runs, routes each child, and requires an independently checked integration result. | Multi-part work with real dependencies. |
 
 **More checks mean more model work and time.** Mode 1 has no required independent reviewer. Mode 3 does not mean “maximum correctness”; it means the supervisor enforces more evidence gates. Its blind-test boundary currently depends on macOS `sandbox-exec` and a passing canary. If that isolation cannot be established, it pauses rather than proceeding blindly. Mode 4 can run independent children in parallel, but its integration and recovery paths have limits.
+
+Mode 3 checks each generated test's syntax and runs it against the sealed baseline under the same file-access rules used for candidate tests. A test may fail its assertion on the baseline; that is still a runnable test. A test that embeds a private absolute path or hits a sandbox execution error is rejected, and the tester receives a reason to rewrite it. The normal completion route requires passing unit and system tests plus depleted concern energy. If the blind tester explicitly returns no further useful tests, Mode 3 can finish with energy remaining when the final candidate has at least one valid passing test, an approved review, and no open defects or failing valid tests. Duplicate tests do not count as explicit exhaustion. This rule is covered by automated controller tests and a real sandbox smoke; a new live model-driven Mode 3 run has not yet verified it end to end. The earlier live attempt remains a failed attempt in the test report.
 
 For a live task, write the request as you would for a careful programmer: name the desired behavior, the relevant project area if you know it, and an observable check. For example: `In this repository, make the CSV importer reject duplicate column names. Add a focused test for that case and run the relevant test command.`
 

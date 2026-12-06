@@ -59,7 +59,7 @@ class MockBackend implements Mode3Backend {
     this.roles.push('adversary'); this.authored++;
     this.blindSawOld = readFileSync(join(baselinePath, 'value.txt'), 'utf8') === 'old\n';
     assert.ok(priorOutcomes.every(o => !o.summary.includes('/workspaces/')));
-    return this.authored === 1 ? tests : this.extraTests[this.authored - 2] ?? [];
+    return this.authored === 1 ? tests : this.extraTests[this.authored - 2] ?? [tests[0]];
   }
 }
 const runner: TestRunner = { async run(snapshotPath, test) {
@@ -125,6 +125,51 @@ test('Mode 3 pauses when blind search has no new evidence, without claiming succ
     assert.equal(run.tasks[0].state, 'AWAITING_USER');
     assert.equal(run.tasks[0].reasonCode, 'verification_stalled');
     assert.equal(backend.authored, 2);
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 3 completes on explicit test exhaustion with one valid passing test and review', async () => {
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 } }); const store = new Store(f.config);
+  class ExhaustedBackend extends MockBackend {
+    override async authorTests(input: Parameters<MockBackend['authorTests']>[0]) {
+      this.roles.push('adversary'); this.authored++;
+      this.blindSawOld = readFileSync(join(input.baselinePath, 'value.txt'), 'utf8') === 'old\n';
+      return this.authored === 1 ? [tests[1]] : [];
+    }
+  }
+  try {
+    const project = store.registerProject(f.repo), backend = new ExhaustedBackend();
+    const run = await new Mode3Controller(store, backend, runner, () => {})
+      .run(project, 'Set correct value', 'exhausted-evidence');
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal(backend.authored, 2);
+    assert.equal((store.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events').get() as any).n, 4);
+    assert.ok(store.eventsAfter(project).some(event => event.type === 'task.transition' &&
+      (event.payload as any).reasonCode === 'mode3_completed'));
+  } finally { store.close(); f.cleanup(); }
+});
+
+test('Mode 3 rejects a sealed-baseline path in authored source and requests a portable test', async () => {
+  const f = fixture({ mode3Energy: { ...fixtureEnergy(), initial: 5 } }); const store = new Store(f.config);
+  class PathBackend extends MockBackend {
+    override async authorTests(input: Parameters<MockBackend['authorTests']>[0] & { continuationGuidance?: string | null }) {
+      this.roles.push('adversary'); this.authored++;
+      if (this.authored === 1) return [{ ...tests[1], id: 'bad-path',
+        source: `import { readFileSync } from 'node:fs'; readFileSync(${JSON.stringify(input.baselinePath)});` }];
+      if (this.authored === 2) {
+        assert.match(input.continuationGuidance ?? '', /private absolute path/);
+        return [tests[1]];
+      }
+      return [];
+    }
+  }
+  try {
+    const project = store.registerProject(f.repo), backend = new PathBackend();
+    const run = await new Mode3Controller(store, backend, runner, () => {})
+      .run(project, 'Set correct value', 'reject-baseline-path');
+    assert.equal(run.state, 'SATISFIED');
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM mode3_tests').get() as any).n, 1);
+    assert.ok(store.eventsAfter(project).some(event => event.type === 'adversarial.test_rejected'));
   } finally { store.close(); f.cleanup(); }
 });
 

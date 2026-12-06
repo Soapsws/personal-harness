@@ -446,9 +446,16 @@ export class Store {
         const openReview = this.db.prepare("SELECT COUNT(*) AS n FROM review_findings WHERE task_id=? AND status='open'").get(taskId) as any;
         const policyRow = this.db.prepare('SELECT policy_json FROM mode3_energy_policies WHERE task_id=?').get(taskId) as any;
         const energy = this.db.prepare('SELECT COALESCE(SUM(delta),0) AS n FROM energy_events WHERE task_id=?').get(taskId) as any;
-        if (!isolation || !finalReview || open.n || openReview.n || !policyRow || energy.n >= JSON.parse(policyRow.policy_json).exhaustedBelow ||
-          !latest.some(r => r.kind === 'unit' && r.outcome === 'pass') ||
-          !latest.some(r => r.kind === 'system' && r.outcome === 'pass') ||
+        const exhausted = this.db.prepare(`SELECT metadata_json FROM checkpoints
+          WHERE task_id=? AND phase='mode3_search_exhausted' ORDER BY rowid DESC LIMIT 1`).get(taskId) as
+          { metadata_json: string } | undefined;
+        const exhaustedCommit = exhausted ? JSON.parse(exhausted.metadata_json).commit : null;
+        const standardEvidence = !!policyRow && energy.n < JSON.parse(policyRow.policy_json).exhaustedBelow &&
+          latest.some(r => r.kind === 'unit' && r.outcome === 'pass') &&
+          latest.some(r => r.kind === 'system' && r.outcome === 'pass');
+        const exhaustedEvidence = exhaustedCommit === task.candidateCommit && latest.some(r => r.outcome === 'pass');
+        if (!isolation || !finalReview || open.n || openReview.n || !policyRow ||
+          (!standardEvidence && !exhaustedEvidence) ||
           latest.some(r => r.outcome === 'fail' || r.outcome === 'error'))
           throw new Error('Mode 3 acceptance gates not satisfied');
       }

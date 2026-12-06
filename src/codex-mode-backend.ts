@@ -606,6 +606,9 @@ export class CodexModeBackend implements Mode2Backend, Mode3Backend {
       `Bounded continuation guidance, if any: ${input.continuationGuidance ?? 'none'}\n` +
       `Author independent Node built-in test scripts as source strings. Each script must be a .test.mjs module whose imports target ` +
       `the tested repository relative to an __adversarial__ subdirectory; use Node built-in test/assert APIs. ` +
+      `The script runs later in a separate candidate sandbox: its working directory is the candidate repository root. ` +
+      `Use process.cwd(), relative imports, or relative paths for every file access. Never embed the absolute sealed-baseline ` +
+      `path or any other absolute path observed during authoring; that path is denied at test runtime. ` +
       `Include a stable test ID using only ASCII letters, digits, underscore or hyphen (no spaces, dots or slashes), ` +
       `unit/system kind, distinct meaningful behavior objective, novelty category, target scope and null regressionDefectId ` +
       `for new tests. Do not propose redundant tests merely to lower energy. Return [] if no useful new test can be authored.`;
