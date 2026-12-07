@@ -89,3 +89,9 @@ After these source changes, `pnpm test` passed **104/104**, `pnpm typecheck` pas
 ## Final code audit
 
 A further disposable combined-project check exposed two file-shape errors. Candidate fingerprinting treated a tracked deleted file as though it were untracked when its path became a directory. After that was fixed, Apply attempted to copy the new directory over the old file before removing the old shape. The check now covers file → directory → file across consecutive accepted runs and Apply operations; both source checkouts receive the exact expected bytes. The full suite still passes **104/104**, and typecheck and web build pass. Fingerprinting now reads only exact untracked entries from Git's NUL-delimited status and hashes symlink targets as link text rather than following them.
+
+## Pre-acceptance blocker check (2026-12-07)
+
+The installed app's signature verified and its bundled `server.ts`, `store.ts`, `composite.ts`, `mode1.ts`, and `approval-policy.ts` matched the checkout. The source suite passed **104/104** and typecheck passed. The native launcher, Run/Apply API routes, combined-project creation, role isolation profile, interruption, retry, attachment, and app-selection paths exist in code; this check did not execute their remaining live acceptance cases.
+
+A new disposable combined-project fault-injection test forced the second source's `git merge --ff-only` to fail after the first source advanced. Apply threw; the first source's HEAD and file bytes returned to their prior values, the second source remained unchanged, preview returned `ready`, and a retry applied both changes. The branch where rollback itself fails remains untested. The blind role's durable telemetry records method names and thread IDs rather than file paths, so the live canary acceptance case must rely on an explicit sandbox denial probe plus generated artifacts and outputs, not absence of a path in those telemetry events.

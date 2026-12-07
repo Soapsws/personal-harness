@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
@@ -94,5 +94,46 @@ test('one candidate edits two repositories and Apply advances both originals', a
     if (flatPreview.status !== 'ready') throw new Error('flat preview unavailable');
     apply.apply(flat.id, flatPreview.head, flatPreview.candidate, 'APPLY');
     assert.equal(readFileSync(join(repoA, 'a.txt'), 'utf8'), 'flat\n');
+
+    class NextBothBackend extends MockModeBackend {
+      override async implementMode1(input: Parameters<MockModeBackend['implementMode1']>[0]) {
+        writeFileSync(join(input.workspacePath, folderA, 'a.txt'), 'after-rollback-a\n');
+        writeFileSync(join(input.workspacePath, folderB, 'b.txt'), 'after-rollback-b\n');
+        return { turnStatus: 'completed' as const, complete: true, satisfactory: true,
+          summary: 'updated both sources', checks: ['checked both files'], blocker: null };
+      }
+    }
+    const rollbackRun = await new Mode1Controller(store, new NextBothBackend(defaultMode1Decision))
+      .run(combined.projectId, 'Update both sources again', 'rollback-run');
+    const rollbackPreview = apply.preview(rollbackRun.id);
+    assert.equal(rollbackPreview.status, 'ready');
+    if (rollbackPreview.status !== 'ready') throw new Error('rollback preview unavailable');
+    const headA = execFileSync('git', ['-C', repoA, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const headB = execFileSync('git', ['-C', repoB, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const shimDir = join(root, 'git-shim'); mkdirSync(shimDir);
+    const shim = join(shimDir, 'git');
+    writeFileSync(shim, `#!/bin/sh\nif [ "$1" = "-C" ] && [ "$2" = "$PH_FAIL_REPO" ] && ` +
+      `[ "$3" = "merge" ] && [ "$4" = "--ff-only" ]; then exit 79; fi\n` +
+      `exec "${realGit}" "$@"\n`);
+    chmodSync(shim, 0o755);
+    const previousPath = process.env.PATH;
+    try {
+      process.env.PH_FAIL_REPO = realpathSync(repoB);
+      process.env.PATH = `${shimDir}:${previousPath ?? ''}`;
+      assert.throws(() => apply.apply(rollbackRun.id, rollbackPreview.head,
+        rollbackPreview.candidate, 'APPLY'));
+    } finally {
+      process.env.PATH = previousPath;
+      delete process.env.PH_FAIL_REPO;
+    }
+    assert.equal(execFileSync('git', ['-C', repoA, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), headA);
+    assert.equal(execFileSync('git', ['-C', repoB, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), headB);
+    assert.equal(readFileSync(join(repoA, 'a.txt'), 'utf8'), 'flat\n');
+    assert.equal(readFileSync(join(repoB, 'b.txt'), 'utf8'), 'new-b\n');
+    assert.equal(apply.preview(rollbackRun.id).status, 'ready');
+    apply.apply(rollbackRun.id, rollbackPreview.head, rollbackPreview.candidate, 'APPLY');
+    assert.equal(readFileSync(join(repoA, 'a.txt'), 'utf8'), 'after-rollback-a\n');
+    assert.equal(readFileSync(join(repoB, 'b.txt'), 'utf8'), 'after-rollback-b\n');
   } finally { await server.shutdown(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
