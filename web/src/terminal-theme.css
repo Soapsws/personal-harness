@@ -86,6 +86,10 @@ code, time { font-size: 10.5px; }
 .row.active, .agent-row.active, .event-row.active {
   color: #fff0ce; background: transparent; border-left: 2px solid var(--accent);
 }
+.conversation-entry { display: flex; align-items: stretch; border-bottom: 1px solid var(--line-soft); }
+.conversation-entry .row { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
+.conversation-delete { color: var(--dim); font: 400 10px/1.2 var(--font-ui); padding: 0 5px; }
+.conversation-delete:hover { color: var(--danger); }
 .row small, .stack small, .muted, .metric small,
 .detail small, .event-row code, .event-row time, .event-row small { color: var(--muted); }
 .state { color: #bdb9a9; font-weight: 500; letter-spacing: 0; }

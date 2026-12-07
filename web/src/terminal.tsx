@@ -234,8 +234,8 @@ function ProjectPanel() {
   const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
     method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
-  const deleteConversation=async()=>{if(!projectId||!conversationId)return;
-    const id=conversationId,title=conversations.find(item=>item.id===id)?.title??'this conversation';
+  const deleteConversation=async(id:string)=>{if(!projectId)return;
+    const title=conversations.find(item=>item.id===id)?.title??'this conversation';
     if(!window.confirm(`Delete ${title} and its messages from Personal Harness?\n\nLinked runs remain in Runs.`))return;
     try{await request(`/api/conversations/${encodeURIComponent(id)}`,{method:'DELETE'});
       if(useView.getState().conversationId===id)set({conversationId:null,conversation:null});
@@ -269,10 +269,12 @@ function ProjectPanel() {
     onClick={() => {if(projectId!==project.id)set({ projectId: project.id, runId: null, conversationId:null });}}>
     <strong>{project.displayName||project.repoPath.split('/').at(-1)}</strong><small>{project.rootCount?`${project.rootCount} folders`:project.repoPath}</small></button>;
   const conversationRow=(item:ConversationSummary)=><div className="folder-item" key={item.id}>
-    <button className={`row ${conversationId===item.id?'active':''}`}
+    <div className="conversation-entry"><button className={`row ${conversationId===item.id?'active':''}`}
       onClick={()=>{if(conversationId===item.id){const linked=latestConversationRunId(useView.getState().conversation);
         if(linked)set({runId:linked});}else set({conversationId:item.id,runId:null});}}>
       <strong>{item.title}</strong><small>{time(item.updatedAt)}</small></button>
+      <button className="conversation-delete" aria-label={`Delete conversation ${item.title}`}
+        title="Delete conversation" onClick={()=>void deleteConversation(item.id)}>Delete</button></div>
     {conversationId===item.id && <select aria-label="Conversation folder" value={item.folderId??''}
       onChange={e=>void moveConversation(item.id,e.target.value||null)}><option value="">No folder</option>
       {conversationFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
@@ -300,8 +302,7 @@ function ProjectPanel() {
           onChange={e=>setProjectInstructions(e.target.value)}/>
         <button onClick={()=>void saveProject()}>Save project</button></>}
     </details>
-    <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button>
-      {conversationId&&<button className="tiny" title="Delete selected conversation" onClick={()=>void deleteConversation()}>Delete</button>}</div>
+    <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
     {conversations.filter(item=>!item.folderId).map(conversationRow)}
     {conversationFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
       {conversations.filter(item=>item.folderId===folder.id).map(conversationRow)}</div>)}
