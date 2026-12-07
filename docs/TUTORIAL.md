@@ -79,7 +79,7 @@ The screen may initially look sparse. Panels show facts from the **selected proj
 1. Open **Projects** from the second row if it is closed. If your project is already listed, click it. Otherwise, enter the **absolute path to a folder or Git repository top level** in **Folder path** and click **Add**. An ordinary folder receives a local Git snapshot and a `.git` pointer at registration. **Both Mock and live runs require a clean original checkout** because they create a separate Git worktree.
 2. Under **Conversations**, click **New**. The new conversation becomes selected. Existing conversations can be selected instead; selecting one also selects its latest linked run when it has one.
 3. Open **Conversation**. In **Request**, type: `Demonstrate the run controls with a mock task.`
-4. Leave the mode selector on **Mock**. Click **Run task**. Do **not** click **Ask (live)** for this exercise: Ask uses the model even when Mock is selected.
+4. Click **Mock demo**. Do **not** click **Ask (live)** or **Plan task** for this exercise: those use the model.
 5. Under **Runs** in Projects, click the new run if it is not already selected. Its ID is shown in abbreviated form. The run should reach `SATISFIED` after the mock backend finishes.
 
 **What happened:** the supervisor created a separate Git worktree, a durable run, task, events, and a mock agent record. It did **not** edit the repository's source files or implement the sentence you typed. A mock `SATISFIED` state means the demonstration completed.
@@ -104,22 +104,23 @@ You have now followed a run from request → event history → task → agent �
 
 ## 3. Two actions that look similar but are different
 
-The **Conversation** panel has one request field and two action buttons:
+The **Conversation** panel has one request field and three initial actions:
 
 | Action | What it does | Model use | Code changes |
 | --- | --- | --- | --- |
 | **Ask (live)** | Starts a Codex discussion about the selected project. Its file sandbox is read-only; selected external tools can still change their target. Its answer appears in the conversation. | Yes | No repository implementation workflow |
-| **Run task** | Creates a run using the mode shown in the selector. | No for Mock; yes for Modes 1–4 | Possible in live modes, in an isolated worktree |
+| **Plan task** | A read-only context agent inspects the selected directory, proposes a mode and steps, and lists uncertainties or questions. It creates no coding run. | Yes | No repository implementation workflow |
+| **Mock demo** | Creates a simulated run directly. | No | No source edit |
 
-The mode selector controls **Run task**. It does not turn **Ask (live)** into a mock action. A conversation can contain several requests and several runs. A new run is a new attempt, even if you write a similar request.
+After **Plan task**, read the proposal. Enter feedback and click **Revise** to challenge its mode, scope, steps, or assumptions; this resumes the planning thread and returns a new revision. Repeat as needed. **Confirm task and run** starts the selected live mode only for the exact request and current proposal revision. Changing the request or Runtime settings requires a new proposal. The service checks the proposal and confirmation before it opens an implementation backend; the run uses that saved routing decision instead of making a second root classification. A conversation can contain several requests and runs.
 
-A Personal Harness conversation keeps one Codex App Server thread for **Ask (live)**. Later Ask turns resume that thread, including after the supervisor restarts, so the App Server carries its conversation history. Model, reasoning effort, permissions, and selected external tools are set for the new turn; they do not require a fresh chat. An Ask already in progress or paused for quota must finish or resume before another Ask can start in that conversation. Chats created before this change continue from their latest completed Ask thread, but older messages omitted by the previous eight-message shortcut cannot be restored to that thread. **Run task** still starts separate role threads for the current request; it does not automatically pass earlier chat messages to those roles. Include any earlier decision the task depends on in the request itself or in project instructions.
+A Personal Harness conversation keeps one Codex App Server thread for **Ask (live)**. Later Ask turns resume that thread, including after the supervisor restarts, so the App Server carries its conversation history. Model, reasoning effort, permissions, and selected external tools are set for the new turn; they do not require a fresh chat. An Ask already in progress or paused for quota must finish or resume before another Ask can start in that conversation. Chats created before this change continue from their latest completed Ask thread, but older messages omitted by the previous eight-message shortcut cannot be restored to that thread. Planning uses its own read-only thread, retained through proposal revisions. The coding roles use separate threads for the confirmed request; earlier Ask messages are not automatically passed to them. Put any decision they need in the task request or project instructions.
 
 When a live Ask turn pauses for a resource decision, its message shows a question, a field for your answer, and **Resume discussion**. An active Ask turn may show **Interrupt discussion**. Those controls concern the discussion, not a separate coding run.
 
 ### Runtime settings for the next request
 
-Open **Runtime** from the panel row. These controls apply when you next click **Ask (live)** or **Run task**. They do not change a run already in progress.
+Open **Runtime** from the panel row. These controls apply to the next **Ask (live)** or **Plan task**. A live run must use the settings saved with its proposal. They do not change a run already in progress.
 
 | Control | Effect |
 | --- | --- |
@@ -168,7 +169,7 @@ To remove a chat from Personal Harness, click **Delete** on its row under **Conv
 
 ## 4. Choose the right workflow
 
-The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you. Mock and a Mode 1 browser-driven Run/Apply were verified against the bundled service. One continuous native-launcher → Run → Apply trial remains untested.
+The context agent proposes one of four live modes after reading the task and selected directory. It shows its reasoning before coding. You can challenge the choice through **Revise** and must click **Confirm task and run** to start it. **Mock demo** remains a separate, model-free exercise. The proposal/revision/confirmation gate has automated API tests; a continuous native-launcher → Plan → Confirm → Run → Apply trial remains untested.
 
 | Mode | Work and acceptance gate | Good starting use |
 | --- | --- | --- |
@@ -183,6 +184,10 @@ The selector offers Mock and four live modes. You choose one **before** starting
 Mode 3 checks each generated test's syntax and runs it against the sealed baseline under the same file-access rules used for candidate tests. A test may fail its assertion on the baseline; that is still a runnable test. A test that embeds a private absolute path or hits a sandbox execution error is rejected, and the tester receives a reason to rewrite it. The normal completion route requires passing unit and system tests plus depleted concern energy. If the blind tester explicitly returns no further useful tests, Mode 3 can finish with energy remaining when the final candidate has at least one valid passing test, an approved review, and no open defects or failing valid tests. Duplicate tests do not count as explicit exhaustion. A fresh live disposable Mode 3 run reached `SATISFIED` with a passing system test and an unchanged original checkout. The earlier failed attempt remains in the test report.
 
 For a live task, write the request as you would for a careful programmer: name the desired behavior, the relevant project area if you know it, and an observable check. For example: `In this repository, make the CSV importer reject duplicate column names. Add a focused test for that case and run the relevant test command.`
+
+### Directory and generated files
+
+The selected **Project** is the working directory. Open **Files** to see its absolute root path, browse folders, filter the current folder, and refresh after a run creates files. **Open** opens a file from the local service in a new browser tab; PNG, JPEG, WebP, and GIF open inline. **Download** saves a copy. **Copy path** gives the absolute path for another local tool. Opening the local file is usually enough for visual iteration; you need not copy an image into the conversation. File listing and reading are confined to the selected project root, including symlink targets. Large files over 20 MB are not served by this view. Choose **Selected run workspace** in Files to inspect generated files before Apply. Choose **Project** to inspect the original directory. The workspace option requires a run with a workspace. A direct browser file preview is a convenience, not an image annotation or editing tool.
 
 ## 5. Read a run correctly
 
@@ -270,7 +275,8 @@ For one repository, Apply uses a Git **fast-forward** with expected commit check
 | Graph, Agents, or Inspector is empty | No run is selected, or the selected run has no records of that kind. | Select a run in Projects; check its mode. |
 | `Connected` with no activity | Connection is healthy but no run is active. | Check the selected run state and Events. |
 | `Offline` | The browser lost its local event stream. | Use **Open Terminal** in the launcher; if needed, restart the app. |
-| **Run task** is disabled | No project is selected, the request is blank, or a submission is in progress. | Check Projects and the Request field. |
+| **Plan task** is disabled | No project is selected, the request is blank, or a submission is in progress. | Check Projects and the Request field. |
+| **Confirm task and run** is unavailable | The request changed, the proposal was already used, or another submission is in progress. | Revise or create a proposal for the current task and settings. |
 | A coding run fails before editing | The repository may be dirty, authentication may be unavailable, or a required boundary may have failed. | Read the error banner and latest Events. |
 | `AWAITING_USER` | The supervisor recorded a question or resource pause. | Open Controls; answer, then use an offered resume/recovery action. |
 | Resources says `unknown` | No usable quota or energy sample was recorded. | Do not treat it as zero; inspect Events for resource reporting. |
@@ -289,7 +295,7 @@ Work through these in order with **Mock** runs:
 3. **Filter evidence:** use Events search, source, and type filters. Click a row and identify its sequence number, timestamp, source, run ID, task ID, and payload. Clear the filters before leaving.
 4. **Inspect a role:** select the mock worker in Agents and find its task and status in Inspector. Distinguish that agent invocation from the run and task records.
 5. **Rearrange safely:** move and maximize panels, switch Compact/Grid, refresh the browser, and then Reset. Notice that layout and run selection persist independently of the underlying run.
-6. **Draft a follow-up:** on a completed mock run, record a proposed scope change in Controls and draft a linked new task. Read the draft in Conversation. Keep its selector on Mock if you choose to launch it.
+6. **Draft a follow-up:** on a completed mock run, record a proposed scope change in Controls and draft a linked new task. Read the draft in Conversation. Use **Mock demo** if you choose to simulate it.
 
 After these exercises, you should be able to answer: **Which project am I in? Which run is selected? What mode did it use? What happened? What evidence supports the result? Is there a candidate? What action, if any, is waiting for me?**
 

@@ -1,6 +1,6 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, readdirSync, statSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import Fastify from 'fastify';
@@ -28,11 +28,17 @@ import { macPermissionStatus, validateToolIds } from './tool-host.ts';
 import { ApprovalBroker } from './approval-broker.ts';
 import { implementationCommandOutsideCandidate } from './approval-policy.ts';
 import { AppServer } from './spike.ts';
+import { ExperienceService } from './learning.ts';
 import type { AgentBackend } from './core.ts';
+import { chooseMode, validateDecision } from './router.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
   conversationId?: string; sourceAmendmentId?: string; options:CodexBackendOptions;
   optionRecord:Record<string,unknown> };
+type PlanRow={id:string;projectId:string;conversationId:string|null;request:string;
+  sourceAmendmentId:string|null;threadId:string;proposalJson:string;optionsJson:string;
+  revision:number;runKey:string|null};
+type PlanBackend=Pick<CodexModeBackend,'propose'|'close'>;
 const safeEqual = (a: string, b: string) => {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
@@ -55,7 +61,8 @@ type DiscussionBackend = Pick<CodexModeBackend, 'communicate' | 'readQuota' | 'c
 export async function buildServer(store: Store, accessToken = randomBytes(32).toString('hex'),
   openDiscussion: (options?:CodexBackendOptions) => Promise<DiscussionBackend> = options => CodexModeBackend.open(options),
   mockFactory: () => AgentBackend = () => new MockBackend(),
-  openImplementation: (options?:CodexBackendOptions) => Promise<CodexModeBackend> = options => CodexModeBackend.open(options)) {
+  openImplementation: (options?:CodexBackendOptions) => Promise<CodexModeBackend> = options => CodexModeBackend.open(options),
+  openPlanner:(options?:CodexBackendOptions)=>Promise<PlanBackend> = options=>CodexModeBackend.open(options)) {
   const app = Fastify({ logger: false, bodyLimit: 5 * 1024 * 1024,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   await app.register(websocket);
@@ -86,6 +93,23 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     return {options:{model,effort,approvalPolicy,appId,toolIds,input,preamble:instructions},
       record:{model:model??null,effort:effort??null,approvalPolicy,appId:appId??null,
         toolIds,attachmentIds,instructions}};
+  };
+  const planRow=(id:string)=>store.db.prepare(`SELECT id,project_id AS projectId,
+    conversation_id AS conversationId,request,source_amendment_id AS sourceAmendmentId,
+    thread_id AS threadId,proposal_json AS proposalJson,options_json AS optionsJson,
+    revision,run_key AS runKey FROM task_plans WHERE id=?`).get(id) as PlanRow|undefined;
+  const publicPlan=(row:PlanRow)=>({id:row.id,projectId:row.projectId,
+    conversationId:row.conversationId,request:row.request,revision:row.revision,
+    proposal:JSON.parse(row.proposalJson),confirmed:!!row.runKey});
+  const verifiedProposal=(raw:unknown,id:string,projectId:string)=>{
+    const proposal=raw as Record<string,unknown>;
+    const decision=validateDecision(proposal,id,ref=>store.validArtifact(projectId,ref));
+    if(typeof proposal.summary!=='string'||!proposal.summary.trim()||
+      !Array.isArray(proposal.steps)||!proposal.steps.every(x=>typeof x==='string'&&x.trim())||
+      !Array.isArray(proposal.questions)||!proposal.questions.every(x=>typeof x==='string'&&x.trim()))
+      throw new Error('invalid task proposal');
+    return {...proposal,selectedMode:chooseMode(decision,
+      {version:'pilot-v1',margin:store.config.routingMargin}).selectedMode};
   };
   const restoreOptions=(record:Record<string,any>,projectId:string):CodexBackendOptions=>({
     model:record.model??undefined,effort:record.effort??undefined,
@@ -209,6 +233,56 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try {return await readCodexCapabilities();}
     catch(error){return reply.code(503).send({error:String(error)});}
   });
+  const fileRoot=(params:any)=>{
+    if(params.runId){
+      const run=store.run(params.runId);
+      const path=run.tasks.find(task=>task.workspacePath)?.workspacePath;
+      if(!path)throw new Error('run has no candidate workspace');
+      return path;
+    }
+    return store.projectPath(params.id);
+  };
+  const projectFile=(rootPath:string,relativePath:string)=>{
+    const root=realpathSync(rootPath);
+    if(relativePath.includes('\0')||relativePath.split('/').includes('..'))throw new Error('invalid file path');
+    const target=realpathSync(resolve(root,relativePath));
+    const inside=relative(root,target);
+    if(inside==='..'||inside.startsWith(`..${process.platform==='win32'?'\\':'/'}`)||
+      resolve(root,inside)!==target)throw new Error('path outside project');
+    return {root,target,path:inside};
+  };
+  const listFiles=async(request:any,reply:any)=>{
+    try{const q=request.query as any;
+      const rootPath=fileRoot(request.params);
+      const found=projectFile(rootPath,typeof q.path==='string'?q.path:'');
+      if(!statSync(found.target).isDirectory())throw new Error('not a directory');
+      const entries=readdirSync(found.target,{withFileTypes:true}).slice(0,1000).map(entry=>{
+        const path=relative(found.root,resolve(found.target,entry.name));
+        try{const target=projectFile(rootPath,path);
+          const stat=statSync(target.target);
+          return {name:entry.name,path,kind:stat.isDirectory()?'directory':'file',size:stat.size};
+        }catch{return null;}
+      }).filter(Boolean).sort((a:any,b:any)=>
+        (a.kind==='directory'?0:1)-(b.kind==='directory'?0:1)||a.name.localeCompare(b.name));
+      return {root:found.root,path:found.path,entries};
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  };
+  const fileContent=async(request:any,reply:any)=>{
+    try{const q=request.query as any;
+      const path=stringField(q,'path',4096),found=projectFile(fileRoot(request.params),path);
+      const stat=statSync(found.target);
+      if(!stat.isFile()||stat.size>20_000_000)throw new Error('file unavailable or exceeds 20 MB');
+      const mime=({'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg',
+        '.webp':'image/webp','.gif':'image/gif'} as Record<string,string>)[extname(found.target).toLowerCase()];
+      const disposition=q.download==='1'?'attachment':'inline';
+      reply.header('Content-Disposition',`${disposition}; filename*=UTF-8''${encodeURIComponent(found.path.split('/').at(-1)!)}`);
+      return reply.type(mime??'application/octet-stream').send(readFileSync(found.target));
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  };
+  app.get('/api/projects/:id/files',listFiles);
+  app.get('/api/projects/:id/files/content',fileContent);
+  app.get('/api/runs/:runId/files',listFiles);
+  app.get('/api/runs/:runId/files/content',fileContent);
   app.get('/api/tools/:id/check', async(request,reply)=>{
     const id=(request.params as any).id;
     try {
@@ -698,6 +772,54 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     }
     return reply.code(202).send({runId:run.id,interruptRequested:true});
   });
+  app.get('/api/plans',async(request,reply)=>{
+    try{const conversationId=stringField(request.query,'conversationId',200);
+      const row=store.db.prepare(`SELECT id FROM task_plans WHERE conversation_id=?
+        ORDER BY updated_at DESC LIMIT 1`).get(conversationId) as {id:string}|undefined;
+      return row?publicPlan(planRow(row.id)!):reply.code(404).send({error:'no proposal'});
+    }catch(error){return reply.code(400).send({error:String(error)});}
+  });
+  app.post('/api/plans',{schema:{body:commandSchemas.createPlan}},async(request,reply)=>{
+    let backend:PlanBackend|undefined;
+    try{const body=request.body as any,projectId=stringField(body,'projectId',200);
+      const task=stringField(body,'request',32000),projectPath=store.projectPath(projectId);
+      const conversationId=body.conversationId?stringField(body,'conversationId',200):null;
+      if(conversationId&&new ConversationService(store).read(conversationId).projectId!==projectId)
+        throw new Error('conversation belongs to another project');
+      const sourceAmendmentId=body.sourceAmendmentId?stringField(body,'sourceAmendmentId',100):null;
+      const settings=launchOptions(body,projectId),id=randomUUID();
+      backend=await openPlanner({...settings.options,toolIds:[]});
+      const result=await backend.propose({projectPath,request:task,planId:id,
+        artifactCatalog:store.artifactCatalog(projectId),
+        similarExperience:new ExperienceService(store).retrieve(projectId,task,'development',3)});
+      const proposal=verifiedProposal(result.proposal,id,projectId),now=new Date().toISOString();
+      store.db.prepare(`INSERT INTO task_plans VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id,projectId,conversationId,task,sourceAmendmentId,result.threadId,
+        JSON.stringify(proposal),JSON.stringify(settings.record),1,null,now,now);
+      return reply.code(201).send(publicPlan(planRow(id)!));
+    }catch(error){return reply.code(400).send({error:String(error)});}
+    finally{await backend?.close();}
+  });
+  app.post('/api/plans/:id/revise',{schema:{body:commandSchemas.revisePlan}},async(request,reply)=>{
+    let backend:PlanBackend|undefined;
+    try{const row=planRow((request.params as any).id),body=request.body as any;
+      if(!row)return reply.code(404).send({error:'unknown proposal'});
+      if(row.runKey)return reply.code(409).send({error:'proposal already confirmed'});
+      if(row.revision!==body.revision)return reply.code(409).send({error:'proposal changed; reload it'});
+      backend=await openPlanner({...restoreOptions(JSON.parse(row.optionsJson),row.projectId),toolIds:[]});
+      const result=await backend.propose({projectPath:store.projectPath(row.projectId),request:row.request,
+        planId:row.id,threadId:row.threadId,feedback:body.feedback,
+        artifactCatalog:store.artifactCatalog(row.projectId),
+        similarExperience:new ExperienceService(store).retrieve(row.projectId,row.request,'development',3)});
+      const proposal=verifiedProposal(result.proposal,row.id,row.projectId);
+      const update=store.db.prepare(`UPDATE task_plans SET proposal_json=?,thread_id=?,revision=revision+1,
+        updated_at=? WHERE id=? AND revision=? AND run_key IS NULL`).run(JSON.stringify(proposal),
+        result.threadId,new Date().toISOString(),row.id,row.revision);
+      if(!update.changes)return reply.code(409).send({error:'proposal changed; reload it'});
+      return publicPlan(planRow(row.id)!);
+    }catch(error){return reply.code(400).send({error:String(error)});}
+    finally{await backend?.close();}
+  });
   app.post('/api/runs', { schema: { body: commandSchemas.startRun } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     let input: StartRun;
@@ -711,6 +833,21 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       store.projectPath(input.projectId);
       const settings=launchOptions(request.body,input.projectId);
       input.options=settings.options;input.optionRecord=settings.record;
+      if(input.mode!=='mock'){
+        const body=request.body as any;
+        if(body.confirmation!=='RUN'||!body.planId||!Number.isSafeInteger(body.planRevision))
+          throw new Error('live run requires explicit confirmation of a current proposal');
+        const plan=planRow(body.planId);
+        if(!plan||plan.projectId!==input.projectId||plan.request!==input.request||
+          plan.conversationId!==(input.conversationId??null)||
+          plan.sourceAmendmentId!==(input.sourceAmendmentId??null)||
+          plan.revision!==body.planRevision||plan.runKey&&plan.runKey!==input.key)
+          throw new Error('proposal does not match this task or has changed');
+        if(JSON.stringify(input.optionRecord)!==plan.optionsJson)
+          throw new Error('run settings changed; make a new proposal');
+        if(JSON.parse(plan.proposalJson).selectedMode!==input.mode)
+          throw new Error('run mode differs from the context agent proposal');
+      }
       if (input.conversationId !== undefined) {
         const conversation = new ConversationService(store).read(stringField(request.body, 'conversationId', 200));
         if (conversation.projectId !== input.projectId) throw new Error('conversation belongs to another project');
@@ -760,6 +897,13 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       return reply.code(202).send({runId:prior.id,active:activeRuns.has(prior.id)});
     }
     if(pending)return reply.code(409).send({error:'prior launch did not create a run; retry with a new key'});
+    if(input.mode!=='mock'){
+      const planId=(request.body as any).planId as string;
+      const reserved=store.db.prepare(`UPDATE task_plans SET run_key=? WHERE id=? AND revision=?
+        AND (run_key IS NULL OR run_key=?)`).run(input.key,planId,
+          (request.body as any).planRevision,input.key);
+      if(!reserved.changes)return reply.code(409).send({error:'proposal already confirmed or revised'});
+    }
     let releaseLaunch:()=>void=()=>{};
     const launchGate=new Promise<void>(resolve=>{releaseLaunch=resolve;});
     launching.set(operation,launchGate);
@@ -768,13 +912,18 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try {
       const backendOptions:CodexBackendOptions={...input.options,
         onApproval:async approval=>approvalRunId?approvalHandler(approvalRunId)(approval):'decline'};
-      if (input.mode !== 'mock') backend = await openImplementation(backendOptions);
+      if (input.mode !== 'mock') {
+        const planned=planRow((request.body as any).planId)!;
+        backend=await openImplementation({...backendOptions,
+          preflightDecision:validateDecision(JSON.parse(planned.proposalJson),planned.id,
+            ref=>store.validArtifact(input.projectId,ref))});
+      }
       const leaves=input.mode===4?new Mode4CodexLeaves(store,backendOptions):undefined;
       const job = input.mode === 'mock' ? new Supervisor(store, mockFactory()).runMock(input.projectId, input.request, input.key)
-        : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key, 1)
-        : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key, 2)
-        : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key, 3)
-        : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key, 4);
+        : input.mode === 1 ? new Mode1Controller(store, backend!).run(input.projectId, input.request, input.key)
+        : input.mode === 2 ? new Mode2Controller(store, backend!).run(input.projectId, input.request, input.key)
+        : input.mode === 3 ? new Mode3Controller(store, backend!).run(input.projectId, input.request, input.key)
+        : new Mode4Controller(store, backend!, leaves!).run(input.projectId, input.request, input.key);
       const row=existingRow();
       approvalRunId=row?.id??null;
       if (row && input.conversationId)

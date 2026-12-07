@@ -32,7 +32,7 @@ An **agent** is a recorded role invocation, such as worker or reviewer. An **eve
 
 1. In **Projects**, select a registered repository or add the absolute path to the top level of a Git repository. The current run path requires a clean original checkout because it creates a separate worktree.
 2. Create or select a **Conversation**. Type a harmless demonstration request in **Request**.
-3. Select **Mock**, then click **Run task**. **Ask (live)** is a model call even when Mock is selected; it is not part of this exercise.
+3. Click **Mock demo**. **Ask (live)** and **Plan task** use a model; they are not part of this exercise.
 4. Select the resulting run under **Runs**. A completed mock should read `SATISFIED`. This means the simulation finished; it says nothing about code correctness.
 5. In **Inspector**, check state, protocol, tasks, agents, tests, and findings. In **Events**, follow the ordered records and inspect a row's payload. In **Graph**, select the task. In **Agents**, select its invocation and return to Inspector for detail. In **Diff**, expect no candidate patch.
 
@@ -46,11 +46,11 @@ The panel row opens, focuses, or closes panels. Closing a panel does **not** can
 
 ### 4. Requests, discussion, and runtime choices
 
-**Ask (live)** starts a read-only discussion about the selected project. **Run task** starts a run in the mode shown by the selector. Mock makes no model call; Modes 1–4 do. The selector controls Run task, not Ask. A conversation can hold multiple requests and runs.
+**Ask (live)** starts a read-only discussion. **Plan task** asks a read-only context agent to inspect the directory, select a live mode, and propose steps before coding. You can send feedback through **Revise** repeatedly. **Confirm task and run** starts the proposed mode for the exact request and current revision. **Mock demo** starts a no-model simulation directly. A conversation can hold multiple requests and runs.
 
 Ask turns in one Personal Harness conversation share a persistent App Server thread, including across supervisor restarts. Each turn can use its selected model, reasoning effort, permissions, and external tools. A chat created before this change resumes its latest completed Ask thread; messages older than the previous eight-message shortcut may be absent from that thread. A coding run starts new role threads for its current request; it does **not** automatically inherit earlier chat messages. Put requirements needed by a new run in that request or in project instructions. An active discussion can be interrupted. A paused discussion can display a question and **Resume discussion**.
 
-**Runtime** choices apply to the *next* Ask or run, not to one already active. Model and reasoning selectors reflect what the signed-in App Server currently reports; **Account default** and **Model default** defer those choices to Codex. Account quota and usage are account-level data when reported, not exact per-run cost; `unknown` is not zero. The request stores launch choices and the project-instruction snapshot for later inspection and supported resume. Tool-specific choices and permission prompts are in the change boundary below.
+**Runtime** choices apply to the *next* Ask or proposal, not to one already active. A live run uses the settings saved with its proposal. Model and reasoning selectors reflect what the signed-in App Server currently reports; **Account default** and **Model default** defer those choices to Codex. Account quota and usage are account-level data when reported, not exact per-run cost; `unknown` is not zero. The request stores launch choices and the project-instruction snapshot for later inspection and supported resume. Tool-specific choices and permission prompts are in the change boundary below.
 
 **Attachments** currently accept up to four PNG/JPEG/WebP images (3 MB each) or UTF-8 text files (256 KB each), scoped to the project and stored in private harness data. The selected model must support image input. Mock stores attachment IDs without sending contents to a model. Arbitrary binary documents, video, and audio are not direct attachments in the current UI. Tool integration may add ways to work with those files without making them composer attachments.
 
@@ -97,7 +97,7 @@ For a live `SATISFIED` run, inspect **Inspector**, **Tests**, **Events**, and **
 
 - **Connected** with no activity means the browser/service link is healthy; inspect run state and Events.
 - **Offline** means the browser lost that link; reopen the screen or restart the launcher if needed.
-- A disabled **Run task** may mean no project, an empty request, or a pending submission.
+- A disabled **Plan task** may mean no project, an empty request, or a pending submission. A live run also requires an unconsumed proposal for the current request.
 - An empty Graph/Inspector/Agents view may mean no run is selected or that the selected run has no records of that kind.
 - `AWAITING_USER` means a recorded question or resource pause; inspect Controls.
 - `unknown` resource data and `0` recorded tests are literal evidence limits, not success claims.
@@ -125,16 +125,20 @@ This is a reference for the **current** interface. A control's exact wording or 
 | --- | --- | --- |
 | **Repository path → Add** | Registers a Git repository by absolute top-level path. | Registration is local metadata; it is not a Git clone or a Desktop sidebar import. |
 | **Project row** | Selects that project and its related conversations/runs. | A selected project is the source context for new requests. |
-| **New** under Conversations | Creates a conversation in the selected project. | It is a local grouping, not a persistent model thread. |
+| **New** under Conversations | Creates a conversation in the selected project. | Later Ask turns share its persistent App Server thread. |
 | **Conversation row** | Selects that conversation and its latest linked run, when present. | You can override run selection by clicking another run. |
 | **Run row** | Selects that attempt for Graph, Events, Inspector, and other evidence views. | Clicking a run does not resume or rerun it. |
 | **Request** | Holds the next Ask prompt or task request. | A blank request cannot be submitted. Earlier chat context is limited as explained above. |
-| **Mode selector** | Selects Mock or Mode 1–4 for the next **Run task**. | It does not change Ask and does not alter an existing run. |
-| **Ask (live)** | Starts a read-only discussion turn. | It uses the model even if the mode selector says Mock. |
-| **Run task** | Creates a new run in the selected mode. | The launch response can precede completion; inspect run state afterward. |
+| **Ask (live)** | Starts a read-only discussion turn. | It uses a model. |
+| **Plan task** | Produces a read-only proposal with a selected mode, steps, and uncertainties. | It does not create a coding run. |
+| **Revise** | Sends feedback to the planning thread and increments the proposal revision. | It does not start a coding run. |
+| **Confirm task and run** | Starts a run for the exact request and current proposal revision. | The launch response can precede completion; inspect run state afterward. |
+| **Mock demo** | Starts a no-model simulated run. | It does not edit source files. |
 | **Attach image or text file** | Adds a supported file to the next submission. | It does not add that file to the Git repository. |
 
 The current **Projects** organization controls can create project folders, set a project display name, move a project, save project instructions, create conversation folders, rename a chat, and move a chat. **No folder** removes a local grouping. A folder is a UI/data organization object; it does not become a Git directory or a Codex Desktop project. Current screen controls show one visible folder level.
+
+**Files** shows the selected project's absolute root and its files. Browse folders, refresh after changes, open a local file in the browser, download a copy, or copy an absolute path. PNG/JPEG/WebP/GIF can open inline without passing through the conversation. The browser file endpoint stays inside the selected root, including for symlinks, and limits served files to 20 MB. Switch Files to **Selected run workspace** to inspect generated candidate files before Apply; **Project** shows the original directory. The directory browser is read-only.
 
 ### Runtime panel, setting by setting
 
@@ -193,13 +197,13 @@ This chapter expands the stable core into a sequence you can trace in the UI. Us
 
 ### Before a run exists
 
-The selected **project** supplies a Git repository and saved project instructions. The selected **conversation** supplies a place to record the request. You choose a mode and the next-turn Runtime settings. The composer can include supported attachments. At this stage, changing a selector affects only the next submission. It does not modify an earlier run or one already in progress.
+The selected **project** supplies a working directory and saved project instructions. The selected **conversation** supplies a place to record the request. You choose next-turn Runtime settings; the context agent proposes a mode. The composer can include supported attachments. Changing a setting or request after planning requires a new proposal. A proposal does not modify an earlier run or one already in progress.
 
 The original checkout must be clean for the current worktree-based run path. That condition matters even for a Mock run because Mock exercises the supervisor's run and workspace setup, not merely a browser animation. If a run is refused for a dirty checkout, the safe response is to inspect the checkout and resolve it deliberately; the app should not silently commit, discard, or hide your files.
 
 ### The durable run record
 
-**Run task** creates a new attempt with an ID. The supervisor records the request, selected protocol, task structure, state transitions, and events in its local store. A run can have several role invocations. An invocation can have a backend session ID and usage samples when supplied; those do not replace the harness run ID. The abbreviated ID in the sidebar is a display convenience—use Inspector and Events when distinguishing similar attempts.
+**Confirm task and run** (or **Mock demo**) creates a new attempt with an ID. The supervisor records the request, selected protocol, task structure, state transitions, and events in its local store. A run can have several role invocations. An invocation can have a backend session ID and usage samples when supplied; those do not replace the harness run ID. The abbreviated ID in the sidebar is a display convenience—use Inspector and Events when distinguishing similar attempts.
 
 The browser receives an HTTP launch response and a live event stream. A launch response may arrive before the work finishes. The service owns ongoing work, so closing a panel or browser tab is not a cancellation command. On return, reselect the run and read its durable state and event history. The browser keeps a bounded recent event cache; use **Older** for earlier pages rather than treating an absent row as proof no event occurred.
 
@@ -225,7 +229,7 @@ Try two Mock requests in one conversation. Each should have its own run ID and e
 
 ### Mode 1: direct implementation
 
-A context role produces routing information; the current UI still uses your explicit mode choice before execution. One implementation worker edits its isolated worktree, performs checks it reports, and supplies a structured completion report. The supervisor requires a completed turn, an explicit satisfactory report with checks and no blocker, observable candidate state, and a committed snapshot. It does not schedule an independent reviewer. A completed model turn with partial work does not satisfy the gate.
+A context role proposes the mode before execution and you confirm the exact task and proposal. One implementation worker edits its isolated worktree, performs checks it reports, and supplies a structured completion report. The supervisor requires a completed turn, an explicit satisfactory report with checks and no blocker, observable candidate state, and a committed snapshot. It does not schedule an independent reviewer. A completed model turn with partial work does not satisfy the gate.
 
 **Read it this way:** identify the worker invocation in Agents; look for its checks and final report in evidence; inspect the candidate commit and Diff; confirm no independent review is being implied. A passing Mode 1 gate says the worker and supervisor met this direct workflow's conditions. The worker may still miss a semantic error or misjudge its own check.
 
@@ -321,7 +325,7 @@ In Events, find run creation, task transitions, mock start/completion, and final
 
 ### Exercise 5: use a follow-up without rewriting history
 
-On a finished Mock run, record a scope change under Controls. Draft a linked new task. Inspect the draft request and origin before launching it, and keep Mock selected if you choose to run it. Confirm that the original request and run remain intact and that the follow-up has its own ID. This models how to preserve provenance for real work.
+On a finished Mock run, record a scope change under Controls. Draft a linked new task. Inspect the draft request and origin before launching it, and use **Mock demo** if you choose to simulate it. Confirm that the original request and run remain intact and that the follow-up has its own ID. This models how to preserve provenance for real work.
 
 ### Exercise 6: navigate without affecting execution
 

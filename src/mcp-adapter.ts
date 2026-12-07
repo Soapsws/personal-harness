@@ -34,16 +34,30 @@ const id=z.string().min(1).max(200);
 
 export function createHarnessMcpServer(call:ApiCall) {
   const server=new McpServer({name:'personal-harness',version:'0.1.0'},
-    {instructions:'Use these tools only for explicit requests about the local Personal Harness. Task starts require a chosen project, request, mode and idempotency key. A start returns a durable run ID; inspect status separately. Never expose harness_start to harness worker roles.'});
+    {instructions:'Use these tools only for explicit requests about the local Personal Harness. Plan a live task first. Revise it if the user disagrees. Start it only after the user explicitly confirms that proposal. Never expose harness_start to harness worker roles.'});
   server.registerTool('harness_projects',{title:'List harness projects',description:'List registered local harness projects.',
     inputSchema:{},annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false}},
     wrap(()=>call('GET','/api/projects')));
+  server.registerTool('harness_plan',{title:'Propose a harness task',
+    description:'Read the selected directory and propose a mode and steps without starting code changes.',
+    inputSchema:{projectId:id,request:z.string().min(1).max(32000),conversationId:id.optional()},
+    annotations:{readOnlyHint:false,openWorldHint:false,destructiveHint:false}},
+    async({projectId,request,conversationId})=>wrap(()=>call('POST','/api/plans',
+      {projectId,request,...conversationId?{conversationId}:{}}))());
+  server.registerTool('harness_revise_plan',{title:'Revise a harness proposal',
+    description:'Send the user’s feedback to the planning context agent before coding.',
+    inputSchema:{planId:id,revision:z.number().int().positive(),feedback:z.string().min(1).max(8000)},
+    annotations:{readOnlyHint:false,openWorldHint:false,destructiveHint:false}},
+    async({planId,revision,feedback})=>wrap(()=>call('POST',`/api/plans/${encodeURIComponent(planId)}/revise`,
+      {revision,feedback}))());
   server.registerTool('harness_start',{title:'Start a harness run',
-    description:'Explicitly launch one task in a registered project. Returns a durable run ID immediately; use harness_status for progress. Do not call from a harness worker role.',
+    description:'Launch a mock demo or a live task whose proposal the user explicitly confirmed. Live starts require planId, planRevision and confirmation RUN. Do not call from a harness worker role.',
     inputSchema:{projectId:id,request:z.string().min(1).max(32000),key:id,mode:z.union([z.literal(1),z.literal(2),z.literal(3),z.literal(4),z.literal('mock')]),
-      conversationId:id.optional()},annotations:{readOnlyHint:false,openWorldHint:false,destructiveHint:false}},
-    async({projectId,request,key,mode,conversationId})=>wrap(()=>call('POST','/api/runs',
-      {projectId,request,key,mode,...conversationId?{conversationId}:{}}))());
+      conversationId:id.optional(),planId:id.optional(),planRevision:z.number().int().positive().optional(),
+      confirmation:z.literal('RUN').optional()},annotations:{readOnlyHint:false,openWorldHint:false,destructiveHint:false}},
+    async({projectId,request,key,mode,conversationId,planId,planRevision,confirmation})=>wrap(()=>call('POST','/api/runs',
+      {projectId,request,key,mode,...conversationId?{conversationId}:{},...planId?{planId}:{},
+        ...planRevision?{planRevision}:{},...confirmation?{confirmation}:{}}))());
   server.registerTool('harness_status',{title:'Get run status',description:'Read a local run and its task states.',
     inputSchema:{runId:id},annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false}},
     async({runId})=>wrap(()=>call('GET',`/api/runs/${encodeURIComponent(runId)}`))());

@@ -25,6 +25,9 @@ type Artifact = {id:string;title:string;kind:string;version:number;status:string
 type Diff = {taskId:string;commit:string;diff:string;truncated:boolean};
 type ApplyPreview = {status:'ready'|'blocked'|'unavailable'|'applied';reason?:string;head?:string;candidate?:string;files?:string};
 type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;status:'proposed';followUpRunIds:string|null};
+type TaskPlan={id:string;projectId:string;conversationId:string|null;request:string;revision:number;
+  confirmed:boolean;proposal:{selectedMode:1|2|3|4;summary:string;rationale:string;steps:string[];
+    questions:string[];uncertainties:string[];acceptanceCriteria:Array<{description:string;required:boolean}>}};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
@@ -325,12 +328,17 @@ function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
   const prompt=useView(v=>v.draft),sourceAmendmentId=useView(v=>v.draftSourceAmendmentId);
-  const mode=useView(v=>v.executionMode),busy=useView(v=>v.composerBusy);
+  const busy=useView(v=>v.composerBusy);
   const model=useView(v=>v.model),effort=useView(v=>v.effort),approvalPolicy=useView(v=>v.approvalPolicy);
   const appId=useView(v=>v.appId),toolIds=useView(v=>v.toolIds),attachments=useView(v=>v.attachments);
-  const setPrompt=(draft:string)=>set({draft}),setMode=(executionMode:string)=>set({executionMode});
+  const setPrompt=(draft:string)=>set({draft});
   const setBusy=(composerBusy:boolean)=>set({composerBusy});
   const [chatAnswers,setChatAnswers]=useState<Record<string,string>>({});
+  const [plan,setPlan]=useState<TaskPlan|null>(null),[feedback,setFeedback]=useState('');
+  useEffect(()=>{setPlan(null);if(!conversationId)return;
+    void request<TaskPlan>(`/api/plans?conversationId=${encodeURIComponent(conversationId)}`)
+      .then(row=>{setPlan(row);if(!useView.getState().draft)useView.getState().set({draft:row.request});})
+      .catch(()=>{});},[conversationId]);
   const options=()=>({...model?{model}:{},...effort?{effort}:{},approvalPolicy,
     ...appId?{appId}:{},toolIds,attachmentIds:attachments.map(item=>item.id)});
   const addFiles=async(files:FileList|null)=>{
@@ -369,13 +377,27 @@ function ConversationPanel() {
   const interruptDiscussion=async(runId:string)=>{try{await request(`/api/runs/${encodeURIComponent(runId)}/interrupt`,{
     method:'POST'});if(conversationId)await loadConversation(conversationId);
   }catch(error){set({error:String(error)});}};
-  const submit = async () => {
+  const planTask=async()=>{if(!projectId||!prompt.trim()||busy)return;setBusy(true);
+    try{const id=await ensureConversation();const result=await request<TaskPlan>('/api/plans',{
+      method:'POST',body:JSON.stringify({projectId,request:prompt,conversationId:id,
+        ...(sourceAmendmentId?{sourceAmendmentId}:{}),...options()})});setPlan(result);setFeedback('');
+    }catch(error){set({error:String(error)});}finally{setBusy(false);}};
+  const revise=async()=>{if(!plan||!feedback.trim()||busy)return;setBusy(true);
+    try{const result=await request<TaskPlan>(`/api/plans/${encodeURIComponent(plan.id)}/revise`,{
+      method:'POST',body:JSON.stringify({feedback,revision:plan.revision})});
+      setPlan(result);setFeedback('');
+    }catch(error){set({error:String(error)});}finally{setBusy(false);}};
+  const submit = async (mock=false) => {
     if (!projectId || !prompt.trim() || busy) return;
     setBusy(true);
-    try { const id=await ensureConversation();const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
-      request: prompt, key: crypto.randomUUID(), mode: mode==='mock' ? 'mock' : Number(mode),conversationId:id,
-      ...(sourceAmendmentId?{sourceAmendmentId}:{}),...options() }) });
-      set({ runId: started.runId,draft:'',draftSourceAmendmentId:null,attachments:[] });
+    try { const id=await ensureConversation();
+      if(!mock&&(!plan||plan.confirmed||plan.request!==prompt||plan.conversationId!==id))
+        throw new Error('Plan this exact task before confirming it');
+      const started = await request<{runId:string}>('/api/runs', { method:'POST', body: JSON.stringify({ projectId,
+        request: prompt, key: crypto.randomUUID(), mode: mock?'mock':plan!.proposal.selectedMode,
+        conversationId:id,...(!mock?{planId:plan!.id,planRevision:plan!.revision,confirmation:'RUN'}:{}),
+        ...(sourceAmendmentId?{sourceAmendmentId}:{}),...options() }) });
+      set({ runId: started.runId,draft:'',draftSourceAmendmentId:null,attachments:[] });setPlan(null);
       await Promise.all([loadRuns(projectId),loadConversation(id)]); }
     catch (error) { set({ error: String(error) }); } finally { setBusy(false); }
   };
@@ -395,7 +417,17 @@ function ConversationPanel() {
       <div className="message user"><div className="section-label">Request · {time(run.createdAt)}</div>{run.originalRequest}</div>}
       </>
       : !conversation?.messages.length && <div className="empty">{projectId?'Enter a request.':'Select a project.'}</div>}
-    </div><div className="composer">{sourceAmendmentId && <div className="inline"><small>Scope change {short(sourceAmendmentId)} · source run must finish first</small>
+    </div><div className="composer">{plan&&!plan.confirmed&&<div className="task-proposal">
+      <div className="section-label">Proposal · Mode {plan.proposal.selectedMode} · revision {plan.revision}</div>
+      <div>{plan.proposal.summary}</div><small>{plan.proposal.rationale}</small>
+      <ol>{plan.proposal.steps.map((step,index)=><li key={index}>{step}</li>)}</ol>
+      {plan.proposal.questions.length>0&&<div>Questions: {plan.proposal.questions.join(' · ')}</div>}
+      {plan.proposal.uncertainties.length>0&&<small>Uncertainties: {plan.proposal.uncertainties.join(' · ')}</small>}
+      <div className="inline"><input aria-label="Feedback on proposal" placeholder="Challenge or revise the proposal"
+        value={feedback} onChange={e=>setFeedback(e.target.value)}/>
+        <button disabled={busy||!feedback.trim()} onClick={()=>void revise()}>Revise</button>
+        <button disabled={busy||plan.request!==prompt} onClick={()=>void submit()}>Confirm task and run</button></div>
+    </div>}{sourceAmendmentId && <div className="inline"><small>Scope change {short(sourceAmendmentId)} · source run must finish first</small>
       <button className="subtle" onClick={()=>set({draftSourceAmendmentId:null})}>Remove link</button></div>}
     <textarea aria-label="Task request" placeholder="Request" value={prompt}
       onChange={e=>setPrompt(e.target.value)}/>
@@ -407,12 +439,10 @@ function ConversationPanel() {
         onClick={()=>set({attachments:attachments.filter(row=>row.id!==item.id)})}>{item.name} ×</button>)}
       <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for tool approval':'Decline tool approval'}
         {appId?` · ${appId}`:''}{toolIds.length?` · ${toolIds.join(', ')}`:''}</span></div>
-    <div className="inline"><select className={`protocol ${modeTone(mode==='mock'?null:Number(mode))}`}
-      aria-label="Execution mode" value={mode} onChange={e=>setMode(e.target.value)}>
-      <option value="mock">Mock</option><option value="1">Mode 1 · direct</option><option value="2">Mode 2 · review</option>
-      <option value="3">Mode 3 · adversarial</option><option value="4">Mode 4 · composition</option></select>
+    <div className="inline">
       <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
-      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit()}>{busy?'Starting…':'Run task'}</button></div></div></div>;
+      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void planTask()}>{busy?'Working…':'Plan task'}</button>
+      <button className="subtle" disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit(true)}>Mock demo</button></div></div></div>;
 }
 
 function RuntimePanel() {
@@ -794,12 +824,46 @@ function CodePanel() {
     <div className="empty">{run?'No candidate diff.':'No run selected.'}</div>}</div>;
 }
 
+type FileListing={root:string;path:string;entries:Array<{name:string;path:string;kind:'file'|'directory';size:number}>};
+function FilesPanel(){
+  const projectId=useView(v=>v.projectId),runId=useView(v=>v.runId),set=useView(v=>v.set);
+  const [path,setPath]=useState(''),[listing,setListing]=useState<FileListing|null>(null);
+  const [filter,setFilter]=useState(''),[source,setSource]=useState<'project'|'candidate'>('project');
+  const base=source==='candidate'&&runId?`/api/runs/${encodeURIComponent(runId)}`:
+    `/api/projects/${encodeURIComponent(projectId??'')}`;
+  const load=async(next:string)=>{if(!projectId)return;
+    try{const row=await request<FileListing>(`${base}/files?path=${encodeURIComponent(next)}`);
+      setListing(row);setPath(row.path);
+    }catch(error){set({error:String(error)});}};
+  useEffect(()=>{setPath('');setListing(null);void load('');},[projectId,runId,source]);
+  const fileUrl=(relativePath:string,download=false)=>`${base}/files/content?path=${encodeURIComponent(relativePath)}${download?'&download=1':''}`;
+  return <div className="panel pad file-panel">
+    <div className="section-label">Directory <select aria-label="File source" value={source}
+      onChange={e=>setSource(e.target.value as 'project'|'candidate')}>
+      <option value="project">Project</option><option value="candidate" disabled={!runId}>Selected run workspace</option>
+    </select></div>
+    <div className="file-root" title={listing?.root}>{listing?.root??'Select a project'}</div>
+    <div className="inline"><button disabled={!path} onClick={()=>void load(path.split('/').slice(0,-1).join('/'))}>Up</button>
+      <button disabled={!projectId} onClick={()=>void load(path)}>Refresh</button>
+      <button disabled={!listing} onClick={()=>void navigator.clipboard.writeText(listing!.root)}>Copy root path</button></div>
+    {path&&<div className="section-label">/{path}</div>}
+    <input aria-label="Filter files" placeholder="Filter files" value={filter} onChange={e=>setFilter(e.target.value)}/>
+    {listing?.entries.filter(entry=>entry.name.toLowerCase().includes(filter.toLowerCase())).map(entry=><div className="file-entry" key={entry.path}>
+      {entry.kind==='directory'?<button className="row" onClick={()=>void load(entry.path)}>▸ {entry.name}/</button>:
+        <><span>{entry.name}</span><small>{entry.size.toLocaleString()} B</small>
+          <a href={fileUrl(entry.path)} target="_blank" rel="noreferrer">Open</a>
+          <a href={fileUrl(entry.path,true)} download={entry.name}>Download</a>
+          <button className="subtle" onClick={()=>void navigator.clipboard.writeText(`${listing.root}/${entry.path}`)}>Copy path</button></>}
+    </div>)}
+  </div>;
+}
+
 const panels = { projects: ProjectPanel, conversation: ConversationPanel, runtime: RuntimePanel, graph: GraphPanel,
   events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
-  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel };
+  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel, files:FilesPanel };
 const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', runtime:'Runtime', graph:'Graph',
   events:'Events', inspector:'Inspector', agents:'Agents', resources:'Resources',
-  memory:'Memory', testing:'Tests', controls:'Controls', code:'Diff' };
+  memory:'Memory', testing:'Tests', controls:'Controls', code:'Diff',files:'Files' };
 const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v6':
   wide?'personal-harness-layout-wide-v6':'personal-harness-layout-v6';
 export function App() {

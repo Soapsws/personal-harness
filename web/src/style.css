@@ -15,3 +15,13 @@
 .event-row{border:0;border-bottom:1px solid #1a2b3a;border-radius:0;background:transparent;text-align:left;padding:0 10px}.event-row:hover,.event-row.active{background:#193449}.event-row:focus-visible{outline:2px solid #7dd4db;outline-offset:-2px}.event-detail{border-top:1px solid #3b596b;background:#101f2d;max-height:42%;display:flex;flex-direction:column;gap:5px;padding:10px}.event-detail>div{display:flex;align-items:center;justify-content:space-between}.event-detail small{color:#9bb3c2}.event-detail pre{margin:2px 0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
 .agent-row{width:100%;border:0;border-bottom:1px solid #223748;border-radius:0;text-align:left;background:transparent}.agent-row.active{background:#183b49}.inspector-focus{position:relative;border:1px solid #42677a;background:#112534;border-radius:4px;padding:10px;margin-top:10px;display:flex;flex-direction:column;gap:5px}.inspector-focus h2{margin:0 25px 4px 0}.inspector-focus>.close{position:absolute;right:4px;top:4px;padding:2px 7px}.inspector-focus>small{color:#a2b9c9;overflow-wrap:anywhere}.inspector-focus .detail{padding:5px 0}
 .version-row{width:100%;border:0;border-bottom:1px solid #223748;border-radius:0;background:transparent;text-align:left}.version-row:hover{background:#193449}.memory-content{border-top:1px solid #344c5e;margin-top:12px;padding-top:12px}.memory-content small{color:#91aab9;overflow-wrap:anywhere}.memory-content pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto;background:#0a1520;border:1px solid #294054;border-radius:4px;padding:10px;font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
+.task-proposal{border-top:1px solid var(--border,#343434);padding:10px 0;display:grid;gap:6px;max-height:40vh;overflow:auto}
+.task-proposal ol{margin:2px 0 4px;padding-left:24px}
+.task-proposal li{margin:3px 0}
+.task-proposal .inline input{min-width:220px;flex:1}
+.file-root{overflow-wrap:anywhere;margin:8px 0 12px;color:var(--text,#ddd)}
+.file-entry{display:flex;align-items:center;gap:10px;border-bottom:1px solid #242424;min-height:32px}
+.file-entry>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-entry small{color:#999}
+.file-entry a{color:#e6b34e}
+.file-entry .row{text-align:left;width:100%}

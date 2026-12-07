@@ -21,7 +21,7 @@ test('coding run declines command escalation before an outside file can change',
   let approvalDecision: string | undefined;
   const { app, shutdown } = await buildServer(store, 'test-secret', undefined, undefined,
     async (options?: CodexBackendOptions) => ({
-      classify: async ({ taskId }: { taskId: string }) => defaultMode1Decision(taskId),
+      classify: async ({ taskId }: { taskId: string }) => ({...options!.preflightDecision!,taskId}),
       implementMode1: async () => {
         approvalDecision = await options!.onApproval!({ method: 'item/commandExecution/requestApproval',
           params: { command: `printf changed > ${outside}`, cwd: repo } });
@@ -30,19 +30,27 @@ test('coding run declines command escalation before an outside file can change',
           summary: 'external command denied', checks: [], blocker: 'external write denied' };
       },
       readQuota: async () => null, close: async () => {}
-    }) as unknown as CodexModeBackend);
+    }) as unknown as CodexModeBackend,async()=>({
+      propose:async({planId}:any)=>({threadId:'approval-plan-thread',proposal:{
+        ...defaultMode1Decision(planId),summary:'Inspect requested change',steps:['Inspect'],questions:[]}}),
+      close:async()=>{}
+    }));
   const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
     authorization: 'Bearer test-secret' };
   try {
     const projectId = store.registerProject(repo);
+    const plan=(await app.inject({method:'POST',url:'/api/plans',headers,
+      payload:{projectId,request:'Write outside the repo',approvalPolicy:'on-request'}})).json();
     const response = await app.inject({ method: 'POST', url: '/api/runs', headers,
       payload: { projectId, request: 'Write outside the repo', key: 'approval-gate',
-        mode: 1, approvalPolicy: 'on-request' } });
+        mode: 1, approvalPolicy: 'on-request',planId:plan.id,
+        planRevision:plan.revision,confirmation:'RUN' } });
     assert.equal(response.statusCode, 202);
     const runId = response.json().runId as string;
     for (let i = 0; i < 100 && store.run(runId).state === 'ACTIVE'; i++)
       await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(store.run(runId).state, 'FAILED');
+    assert.equal(store.routing(store.run(runId).tasks[0].id).selection.source,'confidence_gate');
     assert.equal(approvalDecision, 'decline');
     assert.equal(readFileSync(outside, 'utf8'), 'untouched\n');
     assert.ok(store.eventsAfter(projectId).some(event => event.type === 'approval.denied_outside_candidate'));

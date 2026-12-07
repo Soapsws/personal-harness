@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
@@ -12,6 +12,7 @@ import { MemoryService } from '../src/memory.ts';
 import { UserInterruptionError } from '../src/spike.ts';
 import type { CodexModeBackend } from '../src/codex-mode-backend.ts';
 import { isApiRun, isApiConversation, isApiInspection } from '../src/read-validation.ts';
+import { defaultMode1Decision } from '../src/mode1.ts';
 
 test('loopback API authenticates, starts a mock run, and pages durable events', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-server-')), repo = join(root, 'repo'); mkdirSync(repo);
@@ -49,7 +50,15 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     }),
     interruptActiveTurns:async()=>{interruptImplementation?.();interruptImplementation=null;},
     close:async()=>{}
-  }) as unknown as CodexModeBackend;});
+  }) as unknown as CodexModeBackend;},async()=>({
+    propose:async({planId,request,threadId,feedback}:any)=>{
+      const mode4=request.startsWith('Compose');
+      const decision=mode4?{...defaultMode1Decision(planId),scores:{1:0.02,2:0.03,3:0.05,4:0.9},
+        proposedMode:4,mode4Suitable:true}:defaultMode1Decision(planId);
+      return {threadId:threadId??'planning-thread',proposal:{...decision,summary:feedback??'Fixture plan',
+        steps:['Inspect the repository'],questions:[]}};
+    },close:async()=>{}
+  }));
   const headers = { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787',
     authorization: 'Bearer test-secret' };
   try {
@@ -70,6 +79,16 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
+    writeFileSync(join(root,'outside.txt'),'private');
+    symlinkSync(join(root,'outside.txt'),join(repo,'outside-link'));
+    const files=(await app.inject({method:'GET',url:`/api/projects/${projectId}/files`,headers})).json();
+    assert.equal(files.root,realpathSync(repo));
+    assert.ok(files.entries.some((entry:any)=>entry.name==='README.md'));
+    assert.ok(!files.entries.some((entry:any)=>entry.name==='outside-link'));
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/files/content?path=README.md`,headers})).body,'fixture\n');
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/files/content?path=outside-link`,headers})).statusCode,400);
+    assert.equal((await app.inject({method:'GET',url:`/api/projects/${projectId}/files/content?path=..%2Foutside.txt`,headers})).statusCode,400);
+    rmSync(join(repo,'outside-link'));
     const projectFolder=(await app.inject({method:'POST',url:'/api/folders',headers,
       payload:{kind:'projects',name:'Research'}})).json();
     assert.equal((await app.inject({method:'PATCH',url:`/api/projects/${projectId}/organization`,headers,
@@ -180,7 +199,23 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     });
     assert.equal((await app.inject({method:'GET',url:`/api/conversations/${conversation.id}`,headers})).json()
       .messages.filter((row:any)=>row.runId===blocking.runId && row.role==='assistant').length,0);
-    const livePayload={projectId,request:'Interrupt this fixture task',key:'interrupt-mode1',mode:1};
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{projectId,request:'Interrupt this fixture task',key:'unplanned',mode:1}})).statusCode,400);
+    const planned=(await app.inject({method:'POST',url:'/api/plans',headers,
+      payload:{projectId,request:'Interrupt this fixture task'}})).json();
+    assert.equal(planned.proposal.selectedMode,1);
+    assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE original_request=?')
+      .get('Interrupt this fixture task') as any).n,0);
+    const revised=(await app.inject({method:'POST',url:`/api/plans/${planned.id}/revise`,headers,
+      payload:{feedback:'Keep the plan concise',revision:1}})).json();
+    assert.equal(revised.revision,2);
+    assert.equal(revised.proposal.summary,'Keep the plan concise');
+    assert.equal((await app.inject({method:'POST',url:`/api/plans/${planned.id}/revise`,headers,
+      payload:{feedback:'Stale feedback',revision:1}})).statusCode,409);
+    const livePayload={projectId,request:'Interrupt this fixture task',key:'interrupt-mode1',mode:1,
+      planId:planned.id,planRevision:revised.revision,confirmation:'RUN'};
+    assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
+      payload:{...livePayload,planRevision:1}})).statusCode,400);
     const [firstLive,secondLive]=await Promise.all([
       app.inject({method:'POST',url:'/api/runs',headers,payload:livePayload}),
       app.inject({method:'POST',url:'/api/runs',headers,payload:livePayload})]);
@@ -189,7 +224,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(secondLive.json().runId,liveTask.runId);
     assert.equal(implementationOpens,1);
     assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,
-      payload:{...livePayload,request:'Different task'}})).statusCode,409);
+      payload:{...livePayload,request:'Different task'}})).statusCode,400);
     await new Promise<void>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(new Error('implementation classifier did not start')),3000);
       const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
@@ -224,8 +259,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       .json().sourceAmendment.sourceRunId,liveTask.runId);
     assert.match((await app.inject({method:'GET',url:amendmentUrl,headers})).json()[0].followUpRunIds,
       new RegExp(followUp.runId));
+    const composedPlan=(await app.inject({method:'POST',url:'/api/plans',headers,
+      payload:{projectId,request:'Compose this fixture task'}})).json();
     const composed=(await app.inject({method:'POST',url:'/api/runs',headers,
-      payload:{projectId,request:'Compose this fixture task',key:'interrupt-mode4',mode:4}})).json();
+      payload:{projectId,request:'Compose this fixture task',key:'interrupt-mode4',mode:4,
+        planId:composedPlan.id,planRevision:composedPlan.revision,confirmation:'RUN'}})).json();
     await new Promise<void>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(new Error('Mode 4 classifier did not start')),3000);
       const check=setInterval(()=>{if(interruptImplementation){clearInterval(check);clearTimeout(timeout);resolve();}},20);
@@ -249,6 +287,9 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(started.statusCode, 202);
     const runId = started.json().runId;
     assert.ok(runId);
+    const workspaceFiles=(await app.inject({method:'GET',url:`/api/runs/${runId}/files`,headers})).json();
+    assert.ok(workspaceFiles.entries.some((entry:any)=>entry.name==='README.md'));
+    assert.equal((await app.inject({method:'GET',url:`/api/runs/${runId}/files/content?path=README.md`,headers})).body,'fixture\n');
     const concurrent=await app.inject({method:'POST',url:'/api/runs',headers,
       payload:{projectId,request:'Second concurrent mock',key:'two',mode:'mock'}});
     assert.equal(concurrent.statusCode,202);

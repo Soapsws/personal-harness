@@ -51,7 +51,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 20) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 21) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -369,6 +369,17 @@ export class Store {
             AND latest.role='communicative' AND latest.status='completed' AND latest.session_id IS NOT NULL
           ORDER BY latest_message.rowid DESC LIMIT 1);
       PRAGMA user_version = 20;
+    `);
+    if (version < 21) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS task_plans (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+        conversation_id TEXT REFERENCES conversations(id), request TEXT NOT NULL,
+        source_amendment_id TEXT, thread_id TEXT NOT NULL, proposal_json TEXT NOT NULL,
+        options_json TEXT NOT NULL, revision INTEGER NOT NULL, run_key TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS task_plans_conversation ON task_plans(conversation_id,updated_at);
+      PRAGMA user_version = 21;
     `);
   }
 
