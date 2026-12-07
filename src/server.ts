@@ -72,6 +72,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   const approvals = new ApprovalBroker();
   const organization = new OrganizationService(store);
   const attachments = new AttachmentService(store);
+  const launchingDiscussions = new Set<string>();
   const launchOptions=(body:any,projectId:string):{
     options:CodexBackendOptions;record:Record<string,unknown>
   }=>{
@@ -135,8 +136,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
         await new ResourceService(store).admitTurn(runId, taskId, 'communicative', backend.readQuota.bind(backend));
         invocationId = store.recordInvocation(taskId, 'communicative', 'codex', 'running');
         const answer = await backend.communicate({ projectPath: store.projectPath(conversation.projectId), message,
-          history: conversation.messages.filter((row:any) => row.id !== messageId)
-            .map((row:any) => ({ role: row.role, content: row.content })).slice(-8) });
+          threadId: service.threadId(conversation.id), onThread: threadId => service.setThread(conversation.id,threadId) });
         if (interruptRequests.has(runId)) throw new Error('discussion interrupted by user');
         const telemetry = backend.drainTelemetry?.();
         if (telemetry?.sessionId) store.setInvocationSession(invocationId, telemetry.sessionId);
@@ -342,19 +342,30 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
           throw new Error('message ID reused with different options');
         return reply.code(202).send({ runId: prior.run_id, messageId, active: activeRuns.has(prior.run_id) });
       }
+      if (launchingDiscussions.has(conversation.id) || store.db.prepare(`SELECT 1 FROM conversation_messages m
+        JOIN runs r ON r.id=m.run_id JOIN tasks t ON t.run_id=r.id AND t.parent_id IS NULL
+        WHERE m.conversation_id=? AND t.phase='conversation' AND r.state IN ('ACTIVE','AWAITING_USER') LIMIT 1`)
+        .get(conversation.id)) return reply.code(409).send({error:'finish or resume the current discussion first'});
+      launchingDiscussions.add(conversation.id);
     } catch (error) { return reply.code(400).send({ error: String(error) }); }
     let backend: DiscussionBackend;
     let approvalRunId:string|null=null;
     try { backend = await openDiscussion({...settings.options,
       onApproval:async approval=>approvalRunId?approvalHandler(approvalRunId)(approval):'decline'}); }
-    catch (error) { return reply.code(500).send({ error: String(error) }); }
-    const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
-    approvalRunId=created.runId;
-    service.append(conversation.id, messageId, 'user', message, created.runId);
-    store.db.prepare('INSERT OR REPLACE INTO discussion_launch_options VALUES (?,?)')
-      .run(messageId,JSON.stringify(settings.record));
-    startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
-    return reply.code(202).send({ runId: created.runId, messageId, active: true });
+    catch (error) { launchingDiscussions.delete(conversation.id);
+      return reply.code(500).send({ error: String(error) }); }
+    try {
+      const created = store.createRun(conversation.projectId, message, `chat:${messageId}`, 'conversation');
+      approvalRunId=created.runId;
+      service.append(conversation.id, messageId, 'user', message, created.runId);
+      store.db.prepare('INSERT OR REPLACE INTO discussion_launch_options VALUES (?,?)')
+        .run(messageId,JSON.stringify(settings.record));
+      startDiscussion(conversation, message, messageId, created.runId, created.taskId, backend);
+      return reply.code(202).send({ runId: created.runId, messageId, active: true });
+    } catch (error) {
+      await backend.close();
+      return reply.code(409).send({error:String(error)});
+    } finally { launchingDiscussions.delete(conversation.id); }
   });
   app.post('/api/conversations/:id/messages/:messageId/resume',
     { schema: { body: commandSchemas.resumeDiscussion } }, async (request, reply) => {

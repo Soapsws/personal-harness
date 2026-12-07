@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildServer } from '../src/server.ts';
+import { ConversationService } from '../src/conversations.ts';
 import { MemoryService } from '../src/memory.ts';
 import { UserInterruptionError } from '../src/spike.ts';
 import type { CodexModeBackend } from '../src/codex-mode-backend.ts';
@@ -19,6 +20,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   writeFileSync(join(repo, 'README.md'), 'fixture\n'); git('add', 'README.md'); git('commit', '-qm', 'initial');
   const store = new Store(loadConfig({ dataDir: join(root, 'data') }));
   let discussionTurns = 0;
+  const discussionThreadIds: Array<string|null> = [];
   let pauseDiscussion = false;
   let interruptBlocked:(()=>void)|null=null;
   let interruptImplementation:(()=>void)|null=null;
@@ -26,7 +28,9 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
   const { app } = await buildServer(store, 'test-secret', async () => ({
     readQuota: async () => ({ observedAt: new Date().toISOString(), windows: [{ id:'short',
       usedPercent: pauseDiscussion ? 99 : 0, resetsAt: null, durationMins: 60 }], source: 'test' }), close: async () => {},
-    communicate: async ({message}) => { discussionTurns++;
+    communicate: async ({message,threadId,onThread}) => { discussionTurns++;
+      discussionThreadIds.push(threadId);
+      if (!threadId) onThread('fixture-persistent-thread');
       if(message==='Hold until stopped')return await new Promise<string>((_resolve,reject)=>{
         interruptBlocked=()=>reject(new Error('interrupted by fixture'));
       });
@@ -135,6 +139,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Is the fixture ready?',messageId:'message-one'}})).json().runId,message.json().runId);
     assert.equal(discussionTurns,1);
+    assert.equal(new ConversationService(store).threadId(conversation.id),'fixture-persistent-thread');
     pauseDiscussion=true;
     const paused=(await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Can you answer after quota resets?',messageId:'message-two'}})).json();
@@ -148,6 +153,8 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       .messages.find((row:any)=>row.id==='message-two');
     assert.equal(pausedMessage.runState,'AWAITING_USER');
     assert.match(pausedMessage.humanQuestion,/Communicative turn paused/);
+    assert.equal((await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
+      payload:{message:'Do not skip the paused turn',messageId:'out-of-order'}})).statusCode,409);
     pauseDiscussion=false;
     const resumed=await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages/message-two/resume`,
       headers,payload:{answer:'Retry after reset'}});
@@ -158,6 +165,7 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
         clearInterval(check);clearTimeout(timeout);resolve();}},20);
     });
     assert.equal(discussionTurns,2);
+    assert.deepEqual(discussionThreadIds,[null,'fixture-persistent-thread']);
     const blocking=(await app.inject({method:'POST',url:`/api/conversations/${conversation.id}/messages`,headers,
       payload:{message:'Hold until stopped',messageId:'message-three'}})).json();
     await new Promise<void>((resolve,reject)=>{

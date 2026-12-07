@@ -76,6 +76,31 @@ test('external tools reach only selected Ask and workspace-write threads', async
   } finally { await server.close(); }
 });
 
+test('resuming Ask keeps its thread while changing model, tools and permissions per turn', async()=>{
+  const server=new AppServer(process.execPath,[resolve('tests/fake-server.mjs')]);
+  try{
+    await server.initialize();
+    server.configure({model:'first-model',effort:'low',toolIds:['browser']});
+    const started=await server.request('thread/start',{
+      cwd:process.cwd(),sandbox:'read-only',allowHarnessTools:true});
+    const threadId=started.thread.id;
+    assert.equal(started.thread.config.mcp_servers.harness_browser.enabled,true);
+    await server.turn(threadId,'first answer',process.cwd(),10000,'never',{allowHarnessTools:true});
+    server.configure({model:'second-model',effort:'high',toolIds:[]});
+    const resumed=await server.request('thread/resume',{
+      threadId,excludeTurns:true,cwd:process.cwd(),allowHarnessTools:true});
+    assert.equal(resumed.thread.id,threadId);
+    assert.equal(resumed.thread.config.mcp_servers.harness_browser.enabled,false);
+    assert.equal(resumed.thread.config.features.apps,false);
+    assert.equal(resumed.thread.receivedHarnessFlag,false);
+    const turn=JSON.parse((await server.turn(threadId,'options second',process.cwd(),10000,'never',
+      {allowHarnessTools:true})).messages[0]);
+    assert.equal(turn.model,'second-model');
+    assert.equal(turn.effort,'high');
+    assert.equal(turn.approvalPolicy,'never');
+  }finally{await server.close();}
+});
+
 test('connected apps are enabled only on Ask and worker threads', async () => {
   const server = new AppServer(process.execPath, [resolve('tests/fake-server.mjs')]);
   try {

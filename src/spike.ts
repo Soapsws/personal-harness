@@ -113,18 +113,19 @@ export class AppServer {
 
   private send(message: Rpc) { this.proc.stdin.write(`${JSON.stringify(message)}\n`); }
   request(method: string, params: Json = {}, timeoutMs = 20000): Promise<any> {
-    if (method === 'thread/start' && params && typeof params === 'object' && !Array.isArray(params)) {
+    if ((method === 'thread/start' || method === 'thread/resume') && params && typeof params === 'object' && !Array.isArray(params)) {
       const start = { ...params } as Record<string, Json>;
-      const allowTools = start.allowHarnessTools === true || start.sandbox === 'workspace-write';
+      const discussion = start.allowHarnessTools === true;
+      const allowTools = discussion || start.sandbox === 'workspace-write';
       delete start.allowHarnessTools;
-      if (allowTools && (this.defaults.toolIds?.length || this.defaults.appId)) {
-        const config = threadToolConfig(this.defaults.toolIds ?? []);
+      if (allowTools && (discussion || this.defaults.toolIds?.length || this.defaults.appId)) {
+        const config = threadToolConfig(this.defaults.toolIds ?? [], discussion);
         const existing = start.config && typeof start.config === 'object' && !Array.isArray(start.config)
           ? start.config as Record<string,Json> : {};
         start.config = { ...existing, ...config,
-          ...(this.defaults.appId ? { features: {
+          ...(discussion || this.defaults.appId ? { features: {
             ...(existing.features && typeof existing.features === 'object' && !Array.isArray(existing.features)
-              ? existing.features : {}), apps:true, plugins:true } } : {}) } as Json;
+              ? existing.features : {}), apps:!!this.defaults.appId, plugins:!!this.defaults.appId } } : {}) } as Json;
       }
       params = start;
     }

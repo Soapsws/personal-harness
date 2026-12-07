@@ -51,7 +51,7 @@ export class Store {
 
   private migrate() {
     const version = (this.db.prepare('PRAGMA user_version').get() as any).user_version as number;
-    if (version > 19) throw new Error(`unsupported database schema version ${version}`);
+    if (version > 20) throw new Error(`unsupported database schema version ${version}`);
     if (version === 0) this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, repo_path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), original_request TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -351,6 +351,24 @@ export class Store {
         PRIMARY KEY(project_id,source_project_id), UNIQUE(project_id,folder_name)
       );
       PRAGMA user_version = 19;
+    `);
+    if (version < 20) this.db.exec(`
+      CREATE TABLE IF NOT EXISTS conversation_threads (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        thread_id TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO conversation_threads(conversation_id,thread_id)
+      SELECT m.conversation_id,i.session_id FROM conversation_messages m
+      JOIN tasks t ON t.run_id=m.run_id AND t.phase='conversation'
+      JOIN invocations i ON i.task_id=t.id AND i.role='communicative'
+      WHERE m.role='user' AND i.status='completed' AND i.session_id IS NOT NULL
+        AND i.id=(SELECT latest.id FROM invocations latest
+          JOIN tasks latest_task ON latest_task.id=latest.task_id
+          JOIN conversation_messages latest_message ON latest_message.run_id=latest_task.run_id
+          WHERE latest_message.conversation_id=m.conversation_id AND latest_message.role='user'
+            AND latest.role='communicative' AND latest.status='completed' AND latest.session_id IS NOT NULL
+          ORDER BY latest_message.rowid DESC LIMIT 1);
+      PRAGMA user_version = 20;
     `);
   }
 

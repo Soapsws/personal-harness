@@ -10,6 +10,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: {
     id: `thread-${nextThread++}`, config: msg.params.config ?? null,
     receivedHarnessFlag: Object.hasOwn(msg.params,'allowHarnessTools') } } });
+  else if (msg.method === 'thread/resume') send({ id: msg.id, result: { thread: {
+    id: msg.params.threadId, config: msg.params.config ?? null,
+    receivedHarnessFlag: Object.hasOwn(msg.params,'allowHarnessTools') } } });
   else if (msg.method === 'turn/start') {
     const turnId = `turn-${nextTurn++}`;
     send({ id: msg.id, result: { turn: { id: turnId } } });

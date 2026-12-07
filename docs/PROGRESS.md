@@ -1,5 +1,7 @@
 # Progress and handoff
 
+- Ask continuity revision: each Personal Harness conversation now stores its App Server thread ID and resumes that thread for later Ask turns, including across supervisor restarts. The eight-message prompt copy was removed. Model and reasoning remain turn settings; selected local tools are reconfigured on resume. Existing chats adopt the latest completed Ask thread, so older history already omitted by the old shortcut is not retroactively recovered. Role threads remain separate. Mock tests cover the local mapping and RPC shape. A real App Server no-model probe persisted a thread, restarted the server, resumed the same ID, and observed the selected browser MCP server change from 25 tools to disabled with zero tools. A live multi-turn Ask trial is still pending.
+
 - Specification: `ADAPTIVE_HARNESS_CONTEXT.md`, revision 2026-12-04 with the owner's post-Milestone-3 adversarial-energy clarification; §§6, 13 and 15 authoritative. See [DECISIONS.md](DECISIONS.md).
 - Workspace/branch: `/Users/yichensun/Projects/personal-harness`, `main`.
 - Implemented milestones: **1–9**. The Milestone 10 evaluation fixture and protocol are prepared, but scored live comparison has not run. See [M8_WORKING.md](M8_WORKING.md), [M9_WORKING.md](M9_WORKING.md), and [M10_EVAL_PLAN.md](M10_EVAL_PLAN.md) for evidence and limits. Live fixtures remain ignored under `.local/`.

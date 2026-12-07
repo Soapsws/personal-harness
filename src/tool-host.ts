@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const TOOL_IDS = ['browser', 'studio', 'mac'] as const;
 export type ToolId = typeof TOOL_IDS[number];
 export type LocalTool = { id: ToolId; name: string; installed: boolean; detail: string };
-type McpServerConfig = { command: string; args?: string[] };
+type McpServerConfig = { command: string; args?: string[]; enabled?: boolean };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const runnable = (path: string) => {
@@ -56,8 +56,8 @@ export function validateToolIds(value: unknown): ToolId[] {
   return value as ToolId[];
 }
 
-export function threadToolConfig(ids: readonly ToolId[]): { mcp_servers: Record<string,McpServerConfig> } | undefined {
-  if (!ids.length) return undefined;
+export function threadToolConfig(ids: readonly ToolId[], disableUnselected = false): { mcp_servers: Record<string,McpServerConfig> } | undefined {
+  if (!ids.length && !disableUnselected) return undefined;
   const selected = new Set(ids);
   const mcp_servers: Record<string,McpServerConfig> = {};
   if (selected.has('browser')) mcp_servers.harness_browser = {
@@ -65,6 +65,9 @@ export function threadToolConfig(ids: readonly ToolId[]): { mcp_servers: Record<
   };
   if (selected.has('studio')) mcp_servers.harness_studio = { command: studioPath()! };
   if (selected.has('mac')) mcp_servers.harness_mac = { command: macPath(), args: ['mcp'] };
+  if (disableUnselected) for (const name of Object.keys(mcp_servers)) mcp_servers[name].enabled = true;
+  if (disableUnselected) for (const name of ['harness_browser','harness_studio','harness_mac'])
+    if (!mcp_servers[name]) mcp_servers[name] = { command: '/usr/bin/false', enabled: false };
   return { mcp_servers };
 }
 

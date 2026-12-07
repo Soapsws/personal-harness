@@ -48,7 +48,7 @@ The panel row opens, focuses, or closes panels. Closing a panel does **not** can
 
 **Ask (live)** starts a read-only discussion about the selected project. **Run task** starts a run in the mode shown by the selector. Mock makes no model call; Modes 1–4 do. The selector controls Run task, not Ask. A conversation can hold multiple requests and runs.
 
-Each Ask turn starts a fresh App Server thread and supplies up to eight earlier conversation messages as reference context. A coding run starts new role threads for its current request; it does **not** automatically inherit all earlier chat messages. Put requirements needed by a new run in that request or in project instructions. An active discussion can be interrupted. A paused discussion can display a question and **Resume discussion**.
+Ask turns in one Personal Harness conversation share a persistent App Server thread, including across supervisor restarts. Each turn can use its selected model, reasoning effort, permissions, and external tools. A chat created before this change resumes its latest completed Ask thread; messages older than the previous eight-message shortcut may be absent from that thread. A coding run starts new role threads for its current request; it does **not** automatically inherit earlier chat messages. Put requirements needed by a new run in that request or in project instructions. An active discussion can be interrupted. A paused discussion can display a question and **Resume discussion**.
 
 **Runtime** choices apply to the *next* Ask or run, not to one already active. Model and reasoning selectors reflect what the signed-in App Server currently reports; **Account default** and **Model default** defer those choices to Codex. Account quota and usage are account-level data when reported, not exact per-run cost; `unknown` is not zero. The request stores launch choices and the project-instruction snapshot for later inspection and supported resume. Tool-specific choices and permission prompts are in the change boundary below.
 
@@ -338,7 +338,7 @@ If an earlier live run is already in your local history, select it without launc
 | **App Server** | The Codex runtime process started separately by Personal Harness for live turns. | The Desktop app's running host and its extra tool permissions. |
 | **Supervisor** | Harness code coordinating roles, state, gates, records, and candidate handling. | One omniscient model conversation. |
 | **Project** | A registered Git repository plus harness metadata. | A Codex Desktop sidebar project or a folder of chats. |
-| **Conversation** | A local grouping of messages and runs. | A persistent Codex App Server thread; Ask and roles start fresh threads. |
+| **Conversation** | A local grouping of messages and runs with one persistent App Server thread for Ask. | A shared worker, reviewer, and blind tester thread; those roles remain separate. |
 | **Mode** | The selected verification workflow for a run. | A model, a permission policy, or a success grade. |
 | **Run** | A particular attempt with an ID and state. | A task node, an agent invocation, or a whole conversation. |
 | **Task** | A unit of work within a run. | The user's entire project; Mode 4 has many tasks. |

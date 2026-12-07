@@ -32,6 +32,15 @@ export class ConversationService {
       WHERE m.conversation_id=? ORDER BY m.rowid DESC LIMIT 500`).all(id) as any[]).reverse();
     return { ...row, messages };
   }
+  threadId(id: string): string | null {
+    return (this.store.db.prepare('SELECT thread_id AS threadId FROM conversation_threads WHERE conversation_id=?')
+      .get(id) as {threadId:string}|undefined)?.threadId ?? null;
+  }
+  setThread(id: string, threadId: string) {
+    if (!threadId.trim()) throw new Error('invalid conversation thread');
+    this.store.db.prepare(`INSERT INTO conversation_threads(conversation_id,thread_id) VALUES (?,?)
+      ON CONFLICT(conversation_id) DO UPDATE SET thread_id=excluded.thread_id`).run(id,threadId);
+  }
   delete(id: string) {
     const conversation = this.store.db.prepare('SELECT project_id AS projectId FROM conversations WHERE id=?')
       .get(id) as { projectId: string } | undefined;
@@ -46,6 +55,7 @@ export class ConversationService {
       this.store.db.prepare(`DELETE FROM discussion_launch_options WHERE message_id IN
         (SELECT id FROM conversation_messages WHERE conversation_id=?)`).run(id);
       this.store.db.prepare('DELETE FROM conversation_organization WHERE conversation_id=?').run(id);
+      this.store.db.prepare('DELETE FROM conversation_threads WHERE conversation_id=?').run(id);
       const messages = this.store.db.prepare('DELETE FROM conversation_messages WHERE conversation_id=?').run(id).changes;
       this.store.db.prepare('DELETE FROM conversations WHERE id=?').run(id);
       this.store.appendEvent(conversation.projectId, null, null, 'conversation.deleted', 'human',

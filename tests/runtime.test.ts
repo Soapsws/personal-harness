@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
+import { ConversationService } from '../src/conversations.ts';
 import { Supervisor } from '../src/supervisor.ts';
 import { MockBackend } from '../src/mock-backend.ts';
 
@@ -146,7 +147,7 @@ test('schema version 1 state upgrades without losing runs', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 20);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='routing_decisions'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -161,7 +162,7 @@ test('schema version 2 adds review rounds and continuation counter', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 20);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='review_rounds'").get());
     assert.equal((store.db.prepare('PRAGMA table_info(loop_counters)').all() as any[]).some(c => c.name === 'continuation_count'), true);
   } finally { store.close(); f.cleanup(); }
@@ -177,7 +178,7 @@ test('schema version 4 adds independent invalid-test adjudication', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 20);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='mode3_invalid_tests'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -191,7 +192,29 @@ test('schema version 18 adds combined-project roots without losing projects', ()
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.projectPath(projectId), realpathSync(f.repo));
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 19);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 20);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='composite_roots'").get());
   } finally { store.close(); f.cleanup(); }
+});
+
+test('schema version 19 resumes the latest completed Ask thread for an existing chat', () => {
+  const f=fixture();
+  let store=new Store(loadConfig({dataDir:f.dataDir}));
+  const projectId=store.registerProject(f.repo);
+  const conversation=new ConversationService(store).create(projectId);
+  for(const [index,threadId] of ['old-thread','latest-thread'].entries()){
+    const messageId=`legacy-${index}`;
+    const {runId,taskId}=store.createRun(projectId,`Ask ${index}`,`chat:${messageId}`,'conversation');
+    new ConversationService(store).append(conversation.id,messageId,'user',`Ask ${index}`,runId);
+    const invocation=store.recordInvocation(taskId,'communicative','codex','running');
+    store.setInvocationSession(invocation,threadId);
+    store.finishInvocation(invocation,'completed');
+  }
+  store.db.exec('DROP TABLE conversation_threads; PRAGMA user_version = 19;');
+  store.close();
+  store=new Store(loadConfig({dataDir:f.dataDir}));
+  try{
+    assert.equal(new ConversationService(store).threadId(conversation.id),'latest-thread');
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version,20);
+  }finally{store.close();f.cleanup();}
 });
