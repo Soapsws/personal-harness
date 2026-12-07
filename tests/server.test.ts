@@ -79,6 +79,16 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload: { repoPath: repo } });
     assert.equal(project.statusCode, 200);
     const projectId = project.json().projectId;
+    assert.deepEqual((await app.inject({method:'GET',url:`/api/projects/${projectId}/runtime`,headers})).json(),
+      {model:'',effort:'',approvalPolicy:'never',appId:'',toolIds:[]});
+    const savedRuntime={model:'',effort:'',approvalPolicy:'on-request',appId:'',toolIds:[]};
+    assert.deepEqual((await app.inject({method:'PATCH',url:`/api/projects/${projectId}/runtime`,headers,
+      payload:savedRuntime})).json(),savedRuntime);
+    assert.deepEqual((await app.inject({method:'GET',url:`/api/projects/${projectId}/runtime`,headers})).json(),savedRuntime);
+    assert.equal((await app.inject({method:'PATCH',url:`/api/projects/${projectId}/runtime`,headers,
+      payload:{...savedRuntime,toolIds:['invalid']}})).statusCode,400);
+    await app.inject({method:'PATCH',url:`/api/projects/${projectId}/runtime`,headers,
+      payload:{...savedRuntime,approvalPolicy:'never'}});
     writeFileSync(join(root,'outside.txt'),'private');
     symlinkSync(join(root,'outside.txt'),join(repo,'outside-link'));
     const files=(await app.inject({method:'GET',url:`/api/projects/${projectId}/files`,headers})).json();
@@ -287,6 +297,11 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
     assert.equal(started.statusCode, 202);
     const runId = started.json().runId;
     assert.ok(runId);
+    const launchPolicy=(id:string)=>JSON.parse((store.db.prepare(
+      'SELECT options_json AS optionsJson FROM run_launch_options WHERE run_id=?').get(id) as any).optionsJson).approvalPolicy;
+    assert.equal(launchPolicy(runId),'never');
+    await app.inject({method:'PATCH',url:`/api/projects/${projectId}/runtime`,headers,
+      payload:{model:'',effort:'',approvalPolicy:'on-request',appId:'',toolIds:[]}});
     const workspaceFiles=(await app.inject({method:'GET',url:`/api/runs/${runId}/files`,headers})).json();
     assert.ok(workspaceFiles.entries.some((entry:any)=>entry.name==='README.md'));
     assert.equal((await app.inject({method:'GET',url:`/api/runs/${runId}/files/content?path=README.md`,headers})).body,'fixture\n');
@@ -294,6 +309,8 @@ test('loopback API authenticates, starts a mock run, and pages durable events', 
       payload:{projectId,request:'Second concurrent mock',key:'two',mode:'mock'}});
     assert.equal(concurrent.statusCode,202);
     const concurrentId=concurrent.json().runId;
+    assert.equal(launchPolicy(runId),'never');
+    assert.equal(launchPolicy(concurrentId),'on-request');
     assert.notEqual(concurrentId,runId);
     assert.equal((await app.inject({method:'POST',url:`/api/runs/${runId}/interrupt`,headers})).statusCode,409);
     assert.equal((await app.inject({method:'POST',url:'/api/runs',headers,

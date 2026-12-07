@@ -4,7 +4,7 @@ A local supervisor for Codex coding runs. It registers a folder or Git repositor
 
 Live runs use your signed-in Codex account through a local App Server process. The harness reads available models, account usage and installed callable apps from that process. Its projects, folders, and conversations are local records; they do not import Codex Desktop chats or sidebar organization. The optional stdio MCP adapter has not been installed or invoked in Desktop.
 
-For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md). The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
+For a walkthrough of the installed app and every control, read the [user tutorial](docs/TUTORIAL.md). The later-stage [performance telemetry plan](docs/PERFORMANCE_TELEMETRY_PLAN.md) covers benchmark measurements and notification summaries. The design and acceptance criteria are in [ADAPTIVE_HARNESS_CONTEXT.md](ADAPTIVE_HARNESS_CONTEXT.md); implementation status and open limits are in [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## What works now
 

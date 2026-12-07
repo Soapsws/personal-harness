@@ -20,7 +20,7 @@ Keep these five objects distinct:
 
 | Object | Stable meaning |
 | --- | --- |
-| **Project** | A registered Git repository, used as the source for a run. A project folder and display name organize its harness record; they do not move Git files. |
+| **Project** | A registered Git repository or ordinary directory, used as the source for a run. Ordinary directories receive local Git history. A project folder and display name organize its harness record; they do not move Git files. |
 | **Conversation** | A local group of requests and read-only discussion messages for a project. It is not one persistent App Server thread. |
 | **Run** | One attempt to fulfill a request under a selected mode, with state and recorded evidence. A follow-up or recovery can create another attempt. |
 | **Task** | A unit of work in a run. Mode 4 can create dependent tasks and linked child runs. |
@@ -50,7 +50,7 @@ The panel row opens, focuses, or closes panels. Closing a panel does **not** can
 
 Ask turns in one Personal Harness conversation share a persistent App Server thread, including across supervisor restarts. Each turn can use its selected model, reasoning effort, permissions, and external tools. A chat created before this change resumes its latest completed Ask thread; messages older than the previous eight-message shortcut may be absent from that thread. A coding run starts new role threads for its current request; it does **not** automatically inherit earlier chat messages. Put requirements needed by a new run in that request or in project instructions. An active discussion can be interrupted. A paused discussion can display a question and **Resume discussion**.
 
-**Runtime** choices apply to the *next* Ask or proposal, not to one already active. A live run uses the settings saved with its proposal. Model and reasoning selectors reflect what the signed-in App Server currently reports; **Account default** and **Model default** defer those choices to Codex. Account quota and usage are account-level data when reported, not exact per-run cost; `unknown` is not zero. The request stores launch choices and the project-instruction snapshot for later inspection and supported resume. Tool-specific choices and permission prompts are in the change boundary below.
+**Runtime** choices are saved per selected project and apply to the *next* Ask or proposal, not to one already active. A live run uses the settings saved with its proposal. Model and reasoning selectors reflect what the signed-in App Server currently reports; **Account default** and **Model default** defer those choices to Codex. Account quota is shown as percent left, and quota/usage remain account-level data rather than exact per-run cost; `unknown` is not zero. The request stores launch choices and the project-instruction snapshot for later inspection and supported resume. Tool-specific choices and permission prompts are in the change boundary below.
 
 **Attachments** currently accept up to four PNG/JPEG/WebP images (3 MB each) or UTF-8 text files (256 KB each), scoped to the project and stored in private harness data. The selected model must support image input. Mock stores attachment IDs without sending contents to a model. Arbitrary binary documents, video, and audio are not direct attachments in the current UI. Tool integration may add ways to work with those files without making them composer attachments.
 

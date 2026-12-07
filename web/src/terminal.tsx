@@ -28,10 +28,12 @@ type ScopeAmendment = {id:string;runId:string;content:string;createdAt:string;st
 type TaskPlan={id:string;projectId:string;conversationId:string|null;request:string;revision:number;
   confirmed:boolean;proposal:{selectedMode:1|2|3|4;summary:string;rationale:string;steps:string[];
     questions:string[];uncertainties:string[];acceptanceCriteria:Array<{description:string;required:boolean}>}};
+type RuntimeDefaults={model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
+  toolIds:Array<'browser'|'studio'|'mac'>};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
-  model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
+  model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;runtimeReady:boolean;
   toolIds:Array<'browser'|'studio'|'mac'>;
   toolChecks:Record<string,{status:string;toolCount:number;
     permissions?:{accessibility:boolean|null;screenRecording:boolean|null}}>;
@@ -45,7 +47,7 @@ const useView = create<View>((set) => ({ projectId: localStorage.getItem('harnes
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
   draft:'',draftSourceAmendmentId:null,executionMode:'mock',composerBusy:false,
-  model:'',effort:'',approvalPolicy:'never',appId:'',toolIds:[],toolChecks:{},attachments:[],capabilities:null,approvals:[],
+  model:'',effort:'',approvalPolicy:'never',appId:'',runtimeReady:false,toolIds:[],toolChecks:{},attachments:[],capabilities:null,approvals:[],
   projectFolders:[],conversationFolders:[],
   conversations:[],conversation:null,projects: [], runs: [], run: null, inspection: null, artifacts: [], diff: null,
   applyPreview: null,
@@ -67,6 +69,23 @@ const request = async <T,>(path: string, init?: RequestInit): Promise<T> => {
   return response.json();
 };
 const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
+const percentLeft=(used:unknown)=>typeof used==='number'&&Number.isFinite(used)?
+  Math.max(0,Math.min(100,100-used)):null;
+const resetLabel=(value:unknown)=>{
+  if(value===null||value===undefined||value==='')return 'Reset unknown';
+  const millis=typeof value==='number'?value<1e12?value*1000:value:
+    typeof value==='string'&&/^\d+$/.test(value)?Number(value)*(Number(value)<1e12?1000:1):Date.parse(String(value));
+  return Number.isFinite(millis)?`Resets ${new Date(millis).toLocaleString()}`:'Reset unknown';
+};
+function QuotaGauge({label,usedPercent,detail}:{label:string;usedPercent:unknown;detail?:string}){
+  const left=percentLeft(usedPercent);
+  return <div className="quota-gauge-row"><div className="quota-ring" role="img"
+    aria-label={`${label}: ${left===null?'unknown':`${left.toFixed(0)}% left`}`}
+    style={{background:left===null?'#252525':`conic-gradient(#76d76c ${left}%, #343434 ${left}% 100%)`}}>
+    <div>{left===null?'—':`${left.toFixed(0)}%`}</div></div>
+    <div><strong>{label}</strong><small>{left===null?'Quota unknown':`${left.toFixed(1)}% left`}</small>
+      {detail&&<small>{detail}</small>}</div></div>;
+}
 const latestConversationRunId = (conversation:Conversation|null) =>
   conversation?.messages.slice().reverse().find(message=>message.runId)?.runId??null;
 const time = (date: string) => new Date(date).toLocaleTimeString();
@@ -102,6 +121,23 @@ const loadCapabilities=async()=>{
 const loadApprovals=async()=>{
   const approvals=await request<Approval[]>('/api/approvals');
   useView.getState().set({approvals});
+};
+let runtimeWrite=Promise.resolve();
+const loadRuntimeDefaults=async(projectId:string)=>{
+  const settings=await request<RuntimeDefaults>(`/api/projects/${encodeURIComponent(projectId)}/runtime`);
+  if(useView.getState().projectId===projectId)useView.getState().set({...settings,runtimeReady:true});
+};
+const setRuntimeDefaults=(patch:Partial<RuntimeDefaults>)=>{
+  const state=useView.getState(),projectId=state.projectId;
+  if(!projectId||!state.runtimeReady)return;
+  const settings:RuntimeDefaults={model:patch.model??state.model,effort:patch.effort??state.effort,
+    approvalPolicy:patch.approvalPolicy??state.approvalPolicy,appId:patch.appId??state.appId,
+    toolIds:patch.toolIds??state.toolIds};
+  state.set(settings);
+  runtimeWrite=runtimeWrite.catch(()=>{}).then(async()=>{
+    await request(`/api/projects/${encodeURIComponent(projectId)}/runtime`,{
+      method:'PATCH',body:JSON.stringify(settings)});
+  }).catch(error=>useView.getState().set({error:String(error)}));
 };
 const loadRuns = async (projectId: string) => {const raw=await request<unknown>(`/api/runs?projectId=${encodeURIComponent(projectId)}`);
   if(!Array.isArray(raw) || !raw.every(isApiRun) || raw.some(run=>run.projectId!==projectId))
@@ -155,7 +191,10 @@ function useConnection() {
     return()=>window.clearInterval(timer);
   }, []);
   useEffect(()=>{void loadFolders(projectId).catch(error=>useView.getState().set({error:String(error)}));
-    useView.getState().set({attachments:[]});},[projectId]);
+    useView.getState().set({attachments:[],runtimeReady:false,model:'',effort:'',appId:'',
+      approvalPolicy:'never',toolIds:[]});
+    if(projectId)void loadRuntimeDefaults(projectId).catch(error=>useView.getState().set({error:String(error)}));
+  },[projectId]);
   useEffect(() => {
     if (!projectId) return;
     let closed = false, socket: WebSocket | undefined, refresh: number | undefined;
@@ -282,12 +321,14 @@ function ProjectPanel() {
       onChange={e=>void moveConversation(item.id,e.target.value||null)}><option value="">No folder</option>
       {conversationFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
   </div>;
-  return <div className="panel pad"><div className="inline"><input aria-label="Folder path" placeholder="Folder path" title="Plain folders receive local Git history for candidate review and Apply" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
+  return <div className="panel pad"><div className="inline"><input aria-label="Folder path" placeholder="Directory path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
     <div className="section-label">Projects</div>
     {projects.filter(project=>!project.folderId).map(projectRow)}
     {projectFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
       {projects.filter(project=>project.folderId===folder.id).map(projectRow)}</div>)}
+    {selectedProject?<div className="project-scope"><div className="section-label project-scope-heading">Inside selected project · {selectedProject.displayName||selectedProject.repoPath.split('/').at(-1)}</div>
     <details className="compact-settings"><summary>Project setup</summary>
+      <p className="muted">Adding an ordinary folder creates local Git history so candidate changes can be reviewed and applied.</p>
       {selectedProject && !selectedProject.rootCount && <div className="inline"><select aria-label="Combine with project"
         value={combineId} onChange={e=>setCombineId(e.target.value)}><option value="">Combine with…</option>
         {projects.filter(project=>project.id!==projectId&&!project.rootCount).map(project=><option key={project.id}
@@ -321,11 +362,13 @@ function ProjectPanel() {
       onClick={() => set({ runId: run.id })}><span><b className={`state ${run.state.toLowerCase()}`}>{run.state}</b> <code>{short(run.id)}</code>
       <em className={`protocol mode-label ${modeTone(run.tasks[0]?.selectedMode??null)}`}>{modeName(run.tasks[0]?.selectedMode??null)}</em></span>
       <small>{run.tasks.length} {run.tasks.length===1?'task':'tasks'} · {run.originalRequest}</small></button>)}
+    </div>:<p className="muted">Select a project to see its conversations and runs.</p>}
   </div>;
 }
 
 function ConversationPanel() {
   const projectId = useView(v => v.projectId), run = useView(v => v.run), set = useView(v => v.set);
+  const runtimeReady=useView(v=>v.runtimeReady);
   const conversationId=useView(v=>v.conversationId),conversation=useView(v=>v.conversation);
   const prompt=useView(v=>v.draft),sourceAmendmentId=useView(v=>v.draftSourceAmendmentId);
   const busy=useView(v=>v.composerBusy);
@@ -339,8 +382,8 @@ function ConversationPanel() {
     void request<TaskPlan>(`/api/plans?conversationId=${encodeURIComponent(conversationId)}`)
       .then(row=>{setPlan(row);if(!useView.getState().draft)useView.getState().set({draft:row.request});})
       .catch(()=>{});},[conversationId]);
-  const options=()=>({...model?{model}:{},...effort?{effort}:{},approvalPolicy,
-    ...appId?{appId}:{},toolIds,attachmentIds:attachments.map(item=>item.id)});
+  const options=()=>({model,effort,approvalPolicy,appId,toolIds,
+    attachmentIds:attachments.map(item=>item.id)});
   const addFiles=async(files:FileList|null)=>{
     if(!files?.length||!projectId)return;
     try{
@@ -440,14 +483,15 @@ function ConversationPanel() {
       <span>{model||'Default model'} · {effort||'default effort'} · {approvalPolicy==='on-request'?'Ask for tool approval':'Decline tool approval'}
         {appId?` · ${appId}`:''}{toolIds.length?` · ${toolIds.join(', ')}`:''}</span></div>
     <div className="inline">
-      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
-      <button disabled={!projectId || !prompt.trim() || busy} onClick={()=>void planTask()}>{busy?'Working…':'Plan task'}</button>
+      <button disabled={!projectId || !runtimeReady || !prompt.trim() || busy} onClick={()=>void ask()}>Ask (live)</button>
+      <button disabled={!projectId || !runtimeReady || !prompt.trim() || busy} onClick={()=>void planTask()}>{busy?'Working…':'Plan task'}</button>
       <button className="subtle" disabled={!projectId || !prompt.trim() || busy} onClick={()=>void submit(true)}>Mock demo</button></div></div></div>;
 }
 
 function RuntimePanel() {
   const capabilities=useView(v=>v.capabilities),model=useView(v=>v.model),effort=useView(v=>v.effort);
   const approvalPolicy=useView(v=>v.approvalPolicy),appId=useView(v=>v.appId);
+  const projectId=useView(v=>v.projectId),runtimeReady=useView(v=>v.runtimeReady);
   const toolIds=useView(v=>v.toolIds);
   const toolChecks=useView(v=>v.toolChecks);
   const approvals=useView(v=>v.approvals),set=useView(v=>v.set);
@@ -455,6 +499,9 @@ function RuntimePanel() {
   const [checking,setChecking]=useState<string|null>(null);
   const selected=capabilities?.models.find(item=>item.model===model)??
     capabilities?.models.find(item=>item.isDefault);
+  const accountWindows=Object.entries(capabilities?.rateLimits??{})
+    .filter((entry):entry is [string,{usedPercent:number;resetsAt?:string|number|null}]=>
+      !!entry[1]&&typeof entry[1]==='object'&&typeof (entry[1] as any).usedPercent==='number');
   const decide=async(id:string,decision:'accept'|'decline')=>{
     try{await request(`/api/approvals/${encodeURIComponent(id)}`,{
       method:'POST',body:JSON.stringify({decision})});await loadApprovals();}
@@ -467,26 +514,26 @@ function RuntimePanel() {
     set({toolChecks:{...useView.getState().toolChecks,[id]:result}});
   }catch(error){set({error:String(error)});}finally{setChecking(null);}};
   return <div className="panel pad runtime-panel">
-    <div className="section-label">Codex runtime <button className="tiny" disabled={refreshing}
+    <div className="section-label">Project runtime · {projectId?'saved for this project':'select a project'} <button className="tiny" disabled={refreshing}
       onClick={()=>{setRefreshing(true);void loadCapabilities().catch(error=>set({error:String(error)}))
         .finally(()=>setRefreshing(false));}}>Refresh</button></div>
-    <div className="runtime-controls"><label>Model<select aria-label="Model" value={model}
-      onChange={e=>set({model:e.target.value,effort:''})}><option value="">Account default</option>
+    <div className="runtime-controls"><label>Model<select aria-label="Model" value={model} disabled={!runtimeReady}
+      onChange={e=>setRuntimeDefaults({model:e.target.value,effort:''})}><option value="">Account default</option>
       {capabilities?.models.map(item=><option key={item.model} value={item.model}>
         {item.displayName||item.model}</option>)}</select></label>
-      <label>Reasoning<select aria-label="Reasoning effort" value={effort} onChange={e=>set({effort:e.target.value})}>
+      <label>Reasoning<select aria-label="Reasoning effort" value={effort} disabled={!runtimeReady} onChange={e=>setRuntimeDefaults({effort:e.target.value})}>
         <option value="">Model default</option>{selected?.supportedReasoningEfforts?.map(item=><option
           key={item.reasoningEffort} value={item.reasoningEffort}>{item.reasoningEffort}</option>)}</select></label>
-      <label title="Coding commands cannot escalate outside the candidate. Selected external tools may request approval.">Worker approvals<select aria-label="Worker approval policy" value={approvalPolicy}
-        onChange={e=>set({approvalPolicy:e.target.value as 'never'|'on-request'})}>
+      <label>Worker approvals<select aria-label="Worker approval policy" value={approvalPolicy} disabled={!runtimeReady}
+        onChange={e=>setRuntimeDefaults({approvalPolicy:e.target.value as 'never'|'on-request'})}>
         <option value="never">Decline requests</option><option value="on-request">Ask me</option></select></label>
-      <label>App<select aria-label="Connected app" value={appId} onChange={e=>set({appId:e.target.value})}>
+      <label>App<select aria-label="Connected app" value={appId} disabled={!runtimeReady} onChange={e=>setRuntimeDefaults({appId:e.target.value})}>
         <option value="">None</option>{capabilities?.apps.filter(app=>app.callable).map(app=><option key={app.id}
           value={app.id}>{app.name}</option>)}</select></label></div>
     <div className="section-label">External tools · next Ask or worker</div>
     <div className="tool-list">{capabilities?.localTools?.map(tool=><label key={tool.id} className="tool-row">
-      <input type="checkbox" aria-label={tool.name} checked={toolIds.includes(tool.id)} disabled={!tool.installed}
-        onChange={e=>set({toolIds:e.target.checked?[...toolIds,tool.id]:toolIds.filter(id=>id!==tool.id)})}/>
+      <input type="checkbox" aria-label={tool.name} checked={toolIds.includes(tool.id)} disabled={!runtimeReady||!tool.installed}
+        onChange={e=>setRuntimeDefaults({toolIds:e.target.checked?[...toolIds,tool.id]:toolIds.filter(id=>id!==tool.id)})}/>
       <span>{tool.name}<small>{tool.installed?tool.detail:'Not installed'}</small></span>
       <button className="tiny" type="button" disabled={!tool.installed||checking!==null}
         onClick={e=>{e.preventDefault();void checkTool(tool.id);}}>{checking===tool.id?'Checking…':'Check'}</button>
@@ -509,12 +556,16 @@ function RuntimePanel() {
         <button onClick={()=>void decide(item.id,'decline')}>Decline</button></div></div>})}
     <div className="section-label">Account</div>
     {capabilities ? <>
-      <div className="metric"><span>Quota</span><code>{capabilities.rateLimits?.primary?.usedPercent??'unknown'}%</code></div>
-      <div className="metric"><span>Lifetime tokens</span><code>{capabilities.usage?.summary?.lifetimeTokens??'unknown'}</code></div>
-      <div className="metric"><span>Peak daily tokens</span><code>{capabilities.usage?.summary?.peakDailyTokens??'unknown'}</code></div>
+      {accountWindows.length?accountWindows.map(([name,window])=><QuotaGauge key={name} label={`${name} quota`}
+        usedPercent={window.usedPercent} detail={resetLabel(window.resetsAt)}/> ):
+        <QuotaGauge label="Account quota" usedPercent={null}/>}
+      <div className="metric"><span>Lifetime tokens</span><code>{typeof capabilities.usage?.summary?.lifetimeTokens==='number'?
+        capabilities.usage.summary.lifetimeTokens.toLocaleString():'unknown'}</code></div>
+      <div className="metric"><span>Peak daily tokens</span><code>{typeof capabilities.usage?.summary?.peakDailyTokens==='number'?
+        capabilities.usage.summary.peakDailyTokens.toLocaleString():'unknown'}</code></div>
       {Object.entries(capabilities.errors).map(([key,value])=><small key={key}>{key}: {value}</small>)}
     </>:<p className="muted">Codex catalog unavailable. Refresh after signing in.</p>}
-    <p className="muted">Settings apply to the next Ask or task. Approving worker access can expand its sandbox.</p>
+    <p className="muted">Saved per project. Changes affect new turns and tasks; active work keeps its launch settings. Coding commands outside the candidate are denied. Review each external tool or additional-access request before allowing it.</p>
   </div>;
 }
 
@@ -551,6 +602,7 @@ function EventPanel() {
   const [older,setOlder]=useState<Event[]>([]),[loadingOlder,setLoadingOlder]=useState(false),[exhausted,setExhausted]=useState(false);
   useEffect(()=>{setOlder([]);setExhausted(false);setSelectedId(null);
     setTaskFilter('');setSourceFilter('');setTypeFilter('');},[projectId]);
+  useEffect(()=>{setSelectedId(null);setTaskFilter('');setSourceFilter('');setTypeFilter('');},[runId]);
   const all=useMemo(()=>{const byId=new Map(older.concat(events).map(event=>[event.id,event]));
     return [...byId.values()].sort((a,b)=>a.sequence-b.sequence);},[older,events]);
   const scoped=useMemo(()=>all.filter(event=>!runId || event.runId===runId),[all,runId]);
@@ -559,6 +611,9 @@ function EventPanel() {
     sources:[...new Set(scoped.map(event=>event.source))].sort(),
     types:[...new Set(scoped.map(event=>event.type))].sort()
   }),[scoped]);
+  const typeGroups=useMemo(()=>Object.entries(choices.types.reduce((groups,type)=>{
+    const category=type.split('.')[0];(groups[category]??=[]).push(type);return groups;
+  },{} as Record<string,string[]>)),[choices.types]);
   const rows = useMemo(() => scoped.filter(e => (!taskFilter || e.taskId===taskFilter) &&
     (!sourceFilter || e.source===sourceFilter) && (!typeFilter || e.type===typeFilter) &&
     (!filter || `${e.type} ${e.source} ${JSON.stringify(e.payload)}`.toLowerCase().includes(filter.toLowerCase()))),
@@ -582,11 +637,16 @@ function EventPanel() {
     onChange={e=>setFilter(e.target.value)}/><select aria-label="Filter event task" value={taskFilter}
       onChange={e=>setTaskFilter(e.target.value)}><option value="">All tasks</option>{choices.tasks.map(id=><option key={id} value={id}>{short(id)}</option>)}</select>
     <select aria-label="Filter event source" value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}>
-      <option value="">All sources</option>{choices.sources.map(source=><option key={source} value={source}>{source}</option>)}</select>
+      <option value="">Sources · {choices.sources.length} seen</option>{choices.sources.map(source=><option key={source} value={source}>{source}</option>)}</select>
     <select aria-label="Filter event type" value={typeFilter} onChange={e=>setTypeFilter(e.target.value)}>
-      <option value="">All types</option>{choices.types.map(type=><option key={type} value={type}>{type}</option>)}</select>
+      <option value="">Types · {choices.types.length} seen</option>{typeGroups.map(([category,types])=><optgroup key={category} label={category}>
+        {types.map(type=><option key={type} value={type}>{type}</option>)}</optgroup>)}</select>
     <button disabled={!all.length||loadingOlder||exhausted||older.length>=5000}
     onClick={()=>void loadOlder()}>{loadingOlder?'Loading…':'Older'}</button><span>{rows.length} shown</span></div>
+    <details className="event-help"><summary>What do source, type, and JSON mean?</summary>
+      <p><b>Source</b> is who recorded the event: engine, Codex, human, or mock. <b>Type</b> names what happened.
+        The menu lists types seen in loaded events for the selected run; longer runs show more. <b>JSON</b> is the event’s
+        exact stored fields. Open it when checking a transition, ID, reason, or tool result.</p></details>
     <div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
       {virtual.getVirtualItems().map(item => { const event=rows[item.index]; return <button key={event.id}
         className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
@@ -597,7 +657,7 @@ function EventPanel() {
       aria-label="Close event detail" onClick={()=>setSelectedId(null)}>×</button></div>
       <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {selected.source}</small>
       <small>Run {short(selected.runId)} · Task {short(selected.taskId)}</small>
-      <pre>{JSON.stringify(selected.payload,null,2)}</pre></div>}</div>;
+      <div className="section-label">Recorded fields · JSON</div><pre>{JSON.stringify(selected.payload,null,2)}</pre></div>}</div>;
 }
 
 function InspectorPanel() {
@@ -653,7 +713,11 @@ function InspectorPanel() {
 
 function AgentPanel() {
   const inspection = useView(v=>v.inspection),selectedInvocationId=useView(v=>v.selectedInvocationId),set=useView(v=>v.set);
-  return <div className="panel pad">{inspection?.invocations.length ? inspection.invocations.map(item=><button
+  return <div className="panel pad"><details className="panel-help"><summary>How to read agents</summary>
+    <p>Each row is one role invocation, not a separate chat. Role says what it did; status says whether it finished.
+      Task links it to the run’s work unit. Session is the backend thread ID when reported. Click a row to inspect
+      its checkpoints, handoffs, and events in Inspector.</p></details>
+    {inspection?.invocations.length ? inspection.invocations.map(item=><button
     className={`detail stack agent-row ${selectedInvocationId===item.id?'active':''}`} key={item.id}
     onClick={()=>set({selectedInvocationId:item.id})}>
     <div><strong>{item.role}</strong> <b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>
@@ -665,11 +729,15 @@ function ResourcePanel() {
   const inspection=useView(v=>v.inspection);
   const quota=inspection?.resources.map(row=>({at:row.at,sample:JSON.parse(row.sampleJson)})).find(row=>row.sample.kind==='account_quota');
   const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
-  return <div className="panel pad">
+  return <div className="panel pad"><details className="panel-help"><summary>How to read resources</summary>
+    <p>Quota is the account limit reported during this run; the ring and chart show percent left.
+      Energy is a Mode 3 concern ledger: confirmed new defects increase it, verified resolutions decrease it.
+      An unknown value means no usable sample was reported.</p></details>
     <div className="metric"><span>Quota</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
     <Suspense fallback={<p className="muted">Loading chart…</p>}><QuotaPlot samples={inspection?.resources ?? []}/></Suspense>
-    {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><div className="metric" key={window.id}>
-      <span>{window.id}</span><b>{window.usedPercent.toFixed(1)}% used</b><small>{window.resetsAt?`resets ${time(window.resetsAt)}`:'reset unknown'}</small></div>)}
+    {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><QuotaGauge key={window.id}
+      label={`${window.id} quota`} usedPercent={window.usedPercent}
+      detail={resetLabel(window.resetsAt)}/>)}
     <div className="metric"><span>Energy Δ</span><b>{energy ?? 'unknown'}</b></div>
     <div className="section-label">Energy events</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
       <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
@@ -792,6 +860,9 @@ function ControlsPanel() {
       expectedHead:applyPreview.head,expectedCandidate:applyPreview.candidate,confirmation:'APPLY'})});
       await loadApplyPreview(runId); } catch(error){set({error:String(error)});} };
   return <div className="panel pad">
+    <details className="panel-help"><summary>What Controls does</summary><p>Controls holds actions on the selected run:
+      answer a pause, resume or interrupt work, record a follow-up requirement, and apply an accepted candidate
+      to the original directory. Actions appear only when their run state permits them.</p></details>
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
     {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
@@ -940,7 +1011,7 @@ export function App() {
   const switchLayout=()=>{const next=!compact;compactRef.current=next;setCompact(next);if(api)restore(api,next);};
   const reset = () => { localStorage.removeItem(layoutKey(compact,wideRef.current));if(api)restore(api,compact,true); };
   return <div className="app"><header className="topbar"><div className="brand"><img className="mark" src={logo} alt="Personal Harness"/></div>
-    <div className="topmeta"><span title={project?.repoPath}>{project?.repoPath.split('/').at(-1) ?? 'No project'}</span>
+    <div className="topmeta"><span title={project?.repoPath}>{project?`PROJECT · ${project.displayName||project.repoPath.split('/').at(-1)} · ${project.repoPath}`:'NO PROJECT SELECTED'}</span>
       <b className={connected?'live':'offline'} title="Event stream connection">{connected?'● Connected':'○ Offline'}</b></div>
     <button className="subtle" aria-label={maximized?'Restore panel':'Maximize panel'} disabled={!activePanelId} onClick={maximize}>{maximized?'Restore':'Maximize'}</button>
     <button className="subtle" aria-label={compact?'Show grid layout':'Show compact layout'} onClick={switchLayout}>{compact?'Grid':'Compact'}</button>

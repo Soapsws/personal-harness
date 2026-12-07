@@ -39,11 +39,13 @@ test('coding run declines command escalation before an outside file can change',
     authorization: 'Bearer test-secret' };
   try {
     const projectId = store.registerProject(repo);
+    assert.equal((await app.inject({method:'PATCH',url:`/api/projects/${projectId}/runtime`,headers,
+      payload:{model:'',effort:'',approvalPolicy:'on-request',appId:'',toolIds:[]}})).statusCode,200);
     const plan=(await app.inject({method:'POST',url:'/api/plans',headers,
-      payload:{projectId,request:'Write outside the repo',approvalPolicy:'on-request'}})).json();
+      payload:{projectId,request:'Write outside the repo'}})).json();
     const response = await app.inject({ method: 'POST', url: '/api/runs', headers,
       payload: { projectId, request: 'Write outside the repo', key: 'approval-gate',
-        mode: 1, approvalPolicy: 'on-request',planId:plan.id,
+        mode: 1,planId:plan.id,
         planRevision:plan.revision,confirmation:'RUN' } });
     assert.equal(response.statusCode, 202);
     const runId = response.json().runId as string;

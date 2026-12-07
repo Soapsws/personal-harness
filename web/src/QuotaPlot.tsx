@@ -9,7 +9,7 @@ export default function QuotaPlot({samples}:{samples:Array<{at:string;sampleJson
     const id=reported[0]?.sample.windows[0].id as string | undefined;
     return {id,points:reported.reverse().flatMap(row=>{
       const window=row.sample.windows.find((item:{id:string})=>item.id===id);
-      return window?[{at:row.at,used:window.usedPercent as number}]:[];
+      return window?[{at:row.at,left:Math.max(0,Math.min(100,100-(window.usedPercent as number)))}]:[];
     })};
   },[samples]);
   useEffect(()=>{
@@ -18,12 +18,12 @@ export default function QuotaPlot({samples}:{samples:Array<{at:string;sampleJson
     const chart=new uPlot({width:Math.max(200,element.clientWidth),height:105,
       scales:{x:{time:true},y:{range:[0,100]}},axes:[{stroke:'#a5a29a',grid:{stroke:'#302c25'}},
         {stroke:'#a5a29a',grid:{stroke:'#302c25'},values:(_u,values)=>values.map(value=>`${value}%`)}],
-      series:[{}, {label:`${series.id} used`,stroke:'#ffae2b',width:2,fill:'rgba(255,174,43,.08)'}]},
-      [series.points.map(row=>row.at),series.points.map(row=>row.used)],element);
+      series:[{}, {label:`${series.id} left`,stroke:'#76d76c',width:2,fill:'rgba(118,215,108,.08)'}]},
+      [series.points.map(row=>row.at),series.points.map(row=>row.left)],element);
     const resize=new ResizeObserver(()=>chart.setSize({width:Math.max(200,element.clientWidth),height:105}));
     resize.observe(element);
     return ()=>{resize.disconnect();chart.destroy();};
   },[series]);
-  return series.points.length>=2?<div className="quota-plot" ref={host} aria-label={`Reported ${series.id} quota use over time`}/>:
+  return series.points.length>=2?<div className="quota-plot" ref={host} aria-label={`Reported ${series.id} quota left over time`}/>:
     <p className="muted">No quota trend (need 2 samples).</p>;
 }

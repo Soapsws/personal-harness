@@ -147,7 +147,7 @@ test('schema version 1 state upgrades without losing runs', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 21);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 22);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='routing_decisions'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -162,7 +162,7 @@ test('schema version 2 adds review rounds and continuation counter', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 21);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 22);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='review_rounds'").get());
     assert.equal((store.db.prepare('PRAGMA table_info(loop_counters)').all() as any[]).some(c => c.name === 'continuation_count'), true);
   } finally { store.close(); f.cleanup(); }
@@ -178,7 +178,7 @@ test('schema version 4 adds independent invalid-test adjudication', () => {
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.run(runId).originalRequest, 'probe');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 21);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 22);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='mode3_invalid_tests'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -192,7 +192,7 @@ test('schema version 18 adds combined-project roots without losing projects', ()
   store = new Store(loadConfig({ dataDir: f.dataDir }));
   try {
     assert.equal(store.projectPath(projectId), realpathSync(f.repo));
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 21);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version, 22);
     assert.ok(store.db.prepare("SELECT name FROM sqlite_master WHERE name='composite_roots'").get());
   } finally { store.close(); f.cleanup(); }
 });
@@ -215,6 +215,6 @@ test('schema version 19 resumes the latest completed Ask thread for an existing 
   store=new Store(loadConfig({dataDir:f.dataDir}));
   try{
     assert.equal(new ConversationService(store).threadId(conversation.id),'latest-thread');
-    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version,21);
+    assert.equal((store.db.prepare('PRAGMA user_version').get() as any).user_version,22);
   }finally{store.close();f.cleanup();}
 });

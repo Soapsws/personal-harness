@@ -222,3 +222,18 @@ code, time { font-size: 10.5px; }
   .toolbar { overflow-x: auto; }
   .event-row { grid-template-columns: 42px 62px minmax(120px, 1fr); }
 }
+.project-scope{margin-top:10px;margin-left:8px;padding-left:12px;border-left:1px solid #5f4b23}
+.project-scope-heading{color:var(--accent);margin-top:3px}
+.project-scope .row{padding-left:10px}
+.project-scope .section-label{margin-top:13px}
+.quota-gauge-row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line-soft)}
+.quota-gauge-row>div:last-child{display:flex;flex-direction:column;gap:3px}
+.quota-gauge-row strong{font:600 12px var(--font-ui);color:var(--label)}
+.quota-gauge-row small{font:11px var(--font-data);color:var(--muted)}
+.quota-ring{width:60px;height:60px;flex:none;border-radius:50%;display:grid;place-items:center}
+.quota-ring>div{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:#000;
+  color:var(--success);font:600 13px var(--font-data)}
+.panel-help,.event-help{font:11px/1.4 var(--font-ui);color:var(--muted);border-bottom:1px solid var(--line-soft);padding:5px 0}
+.event-help{padding:4px 10px}
+.panel-help summary,.event-help summary{cursor:pointer;color:#bcb8af}
+.panel-help p,.event-help p{margin:6px 0}

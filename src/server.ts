@@ -80,13 +80,22 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   const organization = new OrganizationService(store);
   const attachments = new AttachmentService(store);
   const launchingDiscussions = new Set<string>();
+  const emptyRuntime={model:'',effort:'',approvalPolicy:'never' as const,appId:'',
+    toolIds:[] as Array<'browser'|'studio'|'mac'>};
+  const runtimeDefaults=(projectId:string)=>{
+    store.projectPath(projectId);
+    const row=store.db.prepare('SELECT settings_json AS settingsJson FROM project_runtime_defaults WHERE project_id=?')
+      .get(projectId) as {settingsJson:string}|undefined;
+    return row?JSON.parse(row.settingsJson) as typeof emptyRuntime:emptyRuntime;
+  };
   const launchOptions=(body:any,projectId:string):{
     options:CodexBackendOptions;record:Record<string,unknown>
   }=>{
-    const model=body?.model as string|undefined,effort=body?.effort as string|undefined;
-    const approvalPolicy=(body?.approvalPolicy??'never') as 'never'|'on-request';
-    const appId=body?.appId as string|undefined;
-    const toolIds=validateToolIds(body?.toolIds);
+    const defaults=runtimeDefaults(projectId);
+    const model=(body?.model??defaults.model)||undefined,effort=(body?.effort??defaults.effort)||undefined;
+    const approvalPolicy=(body?.approvalPolicy??defaults.approvalPolicy) as 'never'|'on-request';
+    const appId=(body?.appId??defaults.appId)||undefined;
+    const toolIds=validateToolIds(body?.toolIds??defaults.toolIds);
     const attachmentIds=(body?.attachmentIds??[]) as string[];
     const input=attachments.inputs(projectId,attachmentIds);
     const instructions=(organization.projectDetails(projectId) as {instructions:string}).instructions;
@@ -353,6 +362,21 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  app.get('/api/projects/:id/runtime',async(request,reply)=>{
+    try{return runtimeDefaults((request.params as any).id);}
+    catch(error){return reply.code(404).send({error:String(error)});}
+  });
+  app.patch('/api/projects/:id/runtime',{schema:{body:commandSchemas.projectRuntimeDefaults}},async(request,reply)=>{
+    try{const projectId=(request.params as any).id,body=request.body as typeof emptyRuntime;
+      store.projectPath(projectId);
+      const settings={model:body.model,effort:body.effort,approvalPolicy:body.approvalPolicy,
+        appId:body.appId,toolIds:validateToolIds(body.toolIds)};
+      store.db.prepare(`INSERT INTO project_runtime_defaults VALUES (?,?,?) ON CONFLICT(project_id)
+        DO UPDATE SET settings_json=excluded.settings_json,updated_at=excluded.updated_at`).run(
+          projectId,JSON.stringify(settings),new Date().toISOString());
+      return settings;
+    }catch(error){return reply.code(400).send({error:String(error)});}
   });
   app.post('/api/projects/combine', { schema: { body: commandSchemas.combineProjects } }, async (request, reply) => {
     try { return new CompositeService(store).create((request.body as { projectIds: string[] }).projectIds); }

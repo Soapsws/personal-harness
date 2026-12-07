@@ -120,7 +120,7 @@ When a live Ask turn pauses for a resource decision, its message shows a questio
 
 ### Runtime settings for the next request
 
-Open **Runtime** from the panel row. These controls apply to the next **Ask (live)** or **Plan task**. A live run must use the settings saved with its proposal. They do not change a run already in progress.
+Open **Runtime** from the panel row. These choices are saved for the selected project and restored after reopening the app or switching back to that project. Change or clear any choice there; it applies to the next Ask or proposal. An active turn keeps its launch snapshot. A live run must use the settings saved with its proposal, so changing settings after planning requires a new proposal.
 
 | Control | Effect |
 | --- | --- |
@@ -129,9 +129,9 @@ Open **Runtime** from the panel row. These controls apply to the next **Ask (liv
 | **Approvals** | **Decline requests** declines tool permission requests. **Ask me** can show supported file or permission requests under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Coding-run `commandExecution` escalation requests are automatically declined before reaching this panel. Read-only roles cannot receive an accepted file or command permission through this control. Selected external tools can still request their own per-action MCP approval in Ask or worker turns. |
 | **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. The app mention is offered to Ask and implementation workers, not independent reviewers or the blind tester. Some app workflows request interactive input or MCP elicitation that this client does not yet handle. Tool invocation has not been tested in a live turn. |
 | **External tools** | Opts the next Ask or implementation worker into an isolated browser, Roblox Studio, or Mac app MCP server. **Check** tests the MCP handshake without a model turn or GUI action. Routing, review, and blind-test roles receive no selected tools. |
-| **Account** | Shows account-wide quota and usage data returned by App Server, not a precise cost for the selected run. **Unknown** means the endpoint did not supply a usable value. **Refresh** reads the catalog again without making a model turn. |
+| **Account** | Shows account-wide quota as **percent left**, plus lifetime and peak daily token counts returned by App Server. These are not precise costs for the selected run. **Unknown** means no usable value was returned. **Refresh** reads the catalog again without making a model turn. |
 
-The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions.
+The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions. The project defaults are stored by the local supervisor, so another browser window using the same supervisor reads the same defaults; a window already open may need a refresh to pick up a change made elsewhere.
 
 **Ask me** is an approval response mode for supported implementation-worker requests. Reviewers and the blind tester remain read-only. The server now declines coding-run command execution escalations before they become pending approvals. Other permission or file-change request types can still appear; inspect their target, scope, and reason before allowing them. Their effect outside the candidate worktree has not been fully probed in a fresh live run, and Apply cannot undo an external effect. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
 
@@ -233,7 +233,7 @@ These are **reading examples**, not live exercises:
 
 ## 6. Understand Resources and Memory
 
-**Resources** may show quota windows, a trend chart, and energy events. Quota is based on samples the account actually reports; some windows may be unavailable or stale. The application does not infer exact monetary cost from a quota percentage. The displayed **Energy Δ** is the sum of recorded Mode 3 energy changes for the selected run, not a universal quality score. A verified repair can reduce the outstanding reward for an adversarially confirmed defect; discovery remains in the event history.
+**Resources** may show quota windows, a trend chart, and energy events. Rings and chart show **percent left**: a reported 33% used becomes 67% left. Quota is based on samples the account actually reports; some windows may be unavailable or stale. The application does not infer exact monetary cost from a quota percentage. The displayed **Energy Δ** is the sum of recorded Mode 3 energy changes for the selected run, not a universal quality score. A verified repair can reduce the outstanding reward for an adversarially confirmed defect; discovery remains in the event history.
 
 **Memory** is the supervisor's local, project-scoped record store. Its tabs are:
 
@@ -299,7 +299,46 @@ Work through these in order with **Mock** runs:
 
 After these exercises, you should be able to answer: **Which project am I in? Which run is selected? What mode did it use? What happened? What evidence supports the result? Is there a candidate? What action, if any, is waiting for me?**
 
-## 11. What is still unproven
+## 11. Literal guide to the dense panels
+
+### Projects: what belongs to what
+
+The top row registers a **directory path**. **Add** makes it a project; for an ordinary folder, registration also creates local Git history as described above. The **Projects** list can contain several registered roots. Clicking one sets the current project, which is named with its absolute path in the header. The indented **Inside selected project** section then contains the setup, conversations, conversation folders, and runs for **that one selected project**. The conversations in your screenshot belong to `eval-ledger-check`; they are not separate projects. They are local chat records, not filesystem folders. **Runs** below them are all attempts for that project, including runs linked to a conversation; the Runs list is not nested under a particular conversation.
+
+**Project setup** holds the display name, optional organizational folder, project instructions, and **Combine with…** for two source roots. The project folder selector changes sidebar organization, not disk location. **Conversation folders** similarly groups chats in the interface. A bare **New conversation** is an automatically titled, empty chat; rename it in Conversation folders or delete it from its row if you do not need it. **New** creates a chat immediately. A run row shows its state, shortened ID, mode, task count, and request; clicking it only selects its evidence. The full project path in the header and **Files** panel tells you where the actual source files live.
+
+### Events: the audit trail
+
+An event is one recorded occurrence. Its **sequence number** orders events within the project; the clock time can be identical for several events. **Type** says what happened, such as `run.created`, `task.transition`, or `mock.completed`. **Source** says who emitted that record, not which repository file caused it:
+
+| Source | Literal meaning | Example |
+| --- | --- | --- |
+| `engine` | The harness supervisor recorded its own state change or decision. | A task transition or routing choice. |
+| `codex` | A live Codex role or its backend supplied an event. | Model/backend activity. |
+| `human` | A user answer, request, or override was recorded. | Answering a pause. |
+| `mock` | The no-model demonstration backend emitted it. | `mock.started`. |
+
+The **Types** menu is not a complete catalog. It contains distinct types **seen in the events currently loaded for the selected run**; with no run selected, it covers the loaded project events. A mock run exercises only a handful of types. A long live run can have many more. The popup groups them by prefix and scrolls; the menu label states how many types have been seen. **Older** loads earlier pages, which can introduce more types. Search matches type, source, and the stored fields. The task, source, and type controls combine as filters; clearing them restores the loaded rows.
+
+Click an event to see its run ID, task ID, source, and **recorded fields (JSON)**. JSON is the exact structured payload saved at the time. It matters when you need a reason code, before/after state, commit, tool details, or an evidence ID. For routine progress, the type and selected run state are usually enough. Do not interpret an absent JSON field as a zero value or a completed check.
+
+### Agents: role invocations, not people
+
+Each row is **one invocation of a role**. The same role can appear several times when work is revised or resumed. **Context** routes/plans, **worker** edits or proposes work, **reviewer** checks a candidate, **adversary** writes blind tests, **explorer** investigates a baseline, and **communicative** handles Ask. A Mock run records a simulated worker. These labels describe responsibilities within a run, not separate human accounts.
+
+The status is the invocation outcome, not necessarily the whole run outcome. **Task** is the work unit it served; **Session** is the backend thread ID if one was reported; the time is when it started. A dash for Session means none was recorded. Clicking a row selects that invocation in **Inspector**, where you can see related checkpoints, thread handoffs, and recent events. This separation helps explain a run with multiple workers or review rounds without flattening them into one chat transcript.
+
+### Resources: capacity and concern evidence
+
+**Runtime → Account** shows account-wide quota windows and usage returned by Codex App Server. A ring reading **67% left** means the source reported 33% used; it is not a per-run token budget. **Refresh** asks for current account data. Lifetime and peak daily token counts are historical account figures, not tokens consumed by the selected task.
+
+**Resources** is scoped to the selected run. **Quota** says when a usable account sample was reported. Each window has its own percent left and reset time, when supplied. The chart needs at least two samples for one window, and it plots percent left over time. `unknown` means the source did not report a usable value. **Energy Δ** is a Mode 3 concern ledger, not physical energy, model tokens, or task quality. A new confirmed defect can add to it; a verified resolution subtracts from the current outstanding concern. **Energy events** show each task ID, signed change, and policy version. A Mock or simple Mode 1 run can have no energy events at all.
+
+### Controls: actions on the selected run
+
+Controls is the action panel for a run; it does not configure the model. **Answer** records a response to a pending question. **Resume run** continues only from supported safe pauses. **Interrupt active run** requests a stop; **Cancel paused run** cancels an inactive attempt. **Start Mode 4 recovery attempt** makes a new linked attempt after a supported failure or pause. **Record proposed change** preserves a new requirement without rewriting the original request; **Draft new task from change** copies a linked follow-up into Conversation. **Review and apply** moves an accepted candidate into the original directory after a checked preview and your confirmation. The controls displayed depend on the selected run's state. None of these actions pushes to GitHub.
+
+## 12. What is still unproven
 
 | Capability or claim | Evidence status |
 | --- | --- |
@@ -313,4 +352,6 @@ After these exercises, you should be able to answer: **Which project am I in? Wh
 | Optional Desktop MCP bridge invoked by Desktop | **Untested**; the adapter is built but not installed there. |
 | Better quality or lower model use than ordinary Codex | **Unknown**; no scored comparison has run. |
 
-The immediate acceptance check is one complete **native launcher → its browser UI → plain-folder Mode 1 Run → reviewed Apply → restart** on a disposable fixture. After that come a live combined-project task, live approval-boundary probe, and blind-role canary. The ordinary mid-Apply rollback path passed a disposable fault-injection check; rollback failure still needs a controlled test. The [current test plan](FILE_ACCESS_TEST_PLAN.md) defines their pass conditions and separates later reliability tests from Desktop comparisons. The [evaluation plan](M10_EVAL_PLAN.md) starts with an independently checked installed-app task before any comparative benchmark. The underlying design and evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), and [Desktop adapter status](M9_WORKING.md). You can use this guide without reading those engineering reports.
+The immediate acceptance check is one complete **native launcher → its browser UI → plain-folder Mode 1 Plan → Confirm → Run → reviewed Apply → restart** on a disposable fixture. After that come a live combined-project task, live approval-boundary probe, and blind-role canary. The ordinary mid-Apply rollback path passed a disposable fault-injection check; rollback failure still needs a controlled test. The [current test plan](FILE_ACCESS_TEST_PLAN.md) defines their pass conditions and separates later reliability tests from Desktop comparisons. The [evaluation plan](M10_EVAL_PLAN.md) starts with an independently checked installed-app task before any comparative benchmark. The underlying design and evidence are in [Progress](PROGRESS.md), [terminal validation](M8_WORKING.md), and [Desktop adapter status](M9_WORKING.md). You can use this guide without reading those engineering reports.
+
+For a later performance and notification design, see the [telemetry plan](PERFORMANCE_TELEMETRY_PLAN.md).
