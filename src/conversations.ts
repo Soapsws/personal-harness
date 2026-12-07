@@ -32,6 +32,27 @@ export class ConversationService {
       WHERE m.conversation_id=? ORDER BY m.rowid DESC LIMIT 500`).all(id) as any[]).reverse();
     return { ...row, messages };
   }
+  delete(id: string) {
+    const conversation = this.store.db.prepare('SELECT project_id AS projectId FROM conversations WHERE id=?')
+      .get(id) as { projectId: string } | undefined;
+    if (!conversation) throw new Error('unknown conversation');
+    const pending = this.store.db.prepare(`SELECT 1 FROM conversation_messages m JOIN runs r ON r.id=m.run_id
+      WHERE m.conversation_id=? AND r.state IN ('ACTIVE','AWAITING_USER') LIMIT 1`).get(id);
+    if (pending) throw new Error('finish or cancel linked active and paused runs before deleting this conversation');
+    return this.store.transaction(() => {
+      this.store.db.prepare(`DELETE FROM operations WHERE project_id=? AND EXISTS
+        (SELECT 1 FROM conversation_messages m WHERE m.conversation_id=? AND m.run_id=operations.result_id
+          AND operations.request_key='chat:' || m.id)`).run(conversation.projectId, id);
+      this.store.db.prepare(`DELETE FROM discussion_launch_options WHERE message_id IN
+        (SELECT id FROM conversation_messages WHERE conversation_id=?)`).run(id);
+      this.store.db.prepare('DELETE FROM conversation_organization WHERE conversation_id=?').run(id);
+      const messages = this.store.db.prepare('DELETE FROM conversation_messages WHERE conversation_id=?').run(id).changes;
+      this.store.db.prepare('DELETE FROM conversations WHERE id=?').run(id);
+      this.store.appendEvent(conversation.projectId, null, null, 'conversation.deleted', 'human',
+        { conversationId: id, messageCount: messages });
+      return { id, deletedMessages: messages, linkedRunsPreserved: true };
+    });
+  }
   append(id: string, messageId: string, role: 'user' | 'assistant', content: string, runId: string | null = null) {
     const conversation = this.store.db.prepare('SELECT project_id AS projectId FROM conversations WHERE id=?').get(id) as any;
     if (!conversation) throw new Error('unknown conversation');

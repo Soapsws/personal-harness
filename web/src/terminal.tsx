@@ -234,6 +234,13 @@ function ProjectPanel() {
   const createConversation=async()=>{if(!projectId)return;try{const row=await request<Conversation>('/api/conversations',{
     method:'POST',body:JSON.stringify({projectId,title:'New conversation'})});
     await loadConversations(projectId);set({conversationId:row.id,runId:null});}catch(error){set({error:String(error)});}};
+  const deleteConversation=async()=>{if(!projectId||!conversationId)return;
+    const id=conversationId,title=conversations.find(item=>item.id===id)?.title??'this conversation';
+    if(!window.confirm(`Delete ${title} and its messages from Personal Harness?\n\nLinked runs remain in Runs.`))return;
+    try{await request(`/api/conversations/${encodeURIComponent(id)}`,{method:'DELETE'});
+      if(useView.getState().conversationId===id)set({conversationId:null,conversation:null});
+      await loadConversations(projectId);
+    }catch(error){set({error:String(error)});}};
   const createFolder=async(kind:'projects'|'conversations',name:string)=>{
     try {await request('/api/folders',{method:'POST',body:JSON.stringify({kind,name,
       ...(kind==='conversations'?{projectId}:{})})});await loadFolders(projectId);
@@ -293,7 +300,8 @@ function ProjectPanel() {
           onChange={e=>setProjectInstructions(e.target.value)}/>
         <button onClick={()=>void saveProject()}>Save project</button></>}
     </details>
-    <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button></div>
+    <div className="section-label">Conversations <button className="tiny" disabled={!projectId} onClick={()=>void createConversation()}>New</button>
+      {conversationId&&<button className="tiny" title="Delete selected conversation" onClick={()=>void deleteConversation()}>Delete</button>}</div>
     {conversations.filter(item=>!item.folderId).map(conversationRow)}
     {conversationFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
       {conversations.filter(item=>item.folderId===folder.id).map(conversationRow)}</div>)}

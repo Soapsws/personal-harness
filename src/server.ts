@@ -316,6 +316,11 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
     try { return new ConversationService(store).read((request.params as any).id); }
     catch { return reply.code(404).send({ error: 'unknown conversation' }); }
   });
+  app.delete('/api/conversations/:id', { preHandler: requireEmptyBody }, async (request, reply) => {
+    try { return new ConversationService(store).delete((request.params as any).id); }
+    catch (error) { return reply.code(String(error).includes('unknown conversation') ? 404 : 409)
+      .send({ error: String(error) }); }
+  });
   app.post('/api/conversations/:id/messages', { schema: { body: commandSchemas.discuss } }, async (request, reply) => {
     if (shuttingDown) return reply.code(503).send({ error: 'supervisor shutting down' });
     const service = new ConversationService(store);

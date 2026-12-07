@@ -164,6 +164,8 @@ Open **Projects**. **Project setup** lets you create a project folder, set a dis
 
 **Conversation folders** lets you create a folder for chats in the selected project and rename the selected chat. To move a chat, select it, then use the folder selector shown below its row. A project or chat can be moved back to **No folder**. These folders organize Personal Harness records; they do not move Git files or change Codex Desktop's sidebar. The database supports nested folder parents, while the current screen creates and displays one visible level.
 
+To remove a chat from Personal Harness, select it under **Conversations**, click **Delete** beside **New**, and confirm. This deletes the local transcript, its folder assignment, and its saved Ask launch options. Linked runs and their audit evidence remain under **Runs**; Codex App Server role threads are not deleted. Deletion is refused while a linked run is active or paused, so finish or cancel that run first. This is a local history cleanup control, not a full erasure of every record associated with a request.
+
 ## 4. Choose the right workflow
 
 The selector offers Mock and four live modes. You choose one **before** starting a run. The model supplies routing information internally, but the current browser interface requires your explicit mode choice; it does not silently choose for you. Mock and a Mode 1 browser-driven Run/Apply were verified against the bundled service. One continuous native-launcher → Run → Apply trial remains untested.
