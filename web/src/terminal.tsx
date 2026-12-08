@@ -7,6 +7,7 @@ import type { ApiRun as Run, ApiConversation as Conversation, ApiConversationSum
   ApiInspection as Inspection } from '../../src/shared-api.ts';
 import { isApiEvent } from '../../src/shared-api.ts';
 import { isApiRun, isApiConversation, isApiConversationSummary, isApiInspection } from '../../src/read-validation.ts';
+import { parseFilePointers, type FilePointer } from '../../src/file-pointers.ts';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
 
@@ -29,8 +30,10 @@ type TaskPlan={id:string;projectId:string;conversationId:string|null;request:str
     questions:string[];uncertainties:string[];acceptanceCriteria:Array<{description:string;required:boolean}>}};
 type RuntimeDefaults={model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;
   toolIds:Array<'browser'|'studio'|'mac'>};
+type FileTarget=FilePointer & {id:number;projectId:string;runId:string|null};
 type View = { projectId: string | null; runId: string | null; conversationId:string|null;
   selectedInvocationId:string|null;
+  fileTarget:FileTarget|null;
   draft:string; draftSourceAmendmentId:string|null; executionMode:string; composerBusy:boolean;
   model:string;effort:string;approvalPolicy:'never'|'on-request';appId:string;runtimeReady:boolean;
   toolIds:Array<'browser'|'studio'|'mac'>;
@@ -45,6 +48,7 @@ type View = { projectId: string | null; runId: string | null; conversationId:str
 const useView = create<View>((set) => ({ projectId: localStorage.getItem('harness-project'),
   runId: localStorage.getItem('harness-run'), conversationId:localStorage.getItem('harness-conversation'),
   selectedInvocationId:null,
+  fileTarget:null,
   draft:'',draftSourceAmendmentId:null,executionMode:'mock',composerBusy:false,
   model:'',effort:'',approvalPolicy:'never',appId:'',runtimeReady:false,toolIds:[],toolChecks:{},attachments:[],capabilities:null,approvals:[],
   projectFolders:[],conversationFolders:[],
@@ -101,6 +105,15 @@ const eventTone = (type:string) => {
   return 'tone-muted';
 };
 const sourceLabel=(source:string)=>source==='engine'?'supervisor':source;
+function FilePointerText({content}:{content:string}){
+  const projectId=useView(v=>v.projectId),runId=useView(v=>v.runId),set=useView(v=>v.set);
+  return <>{parseFilePointers(content).map((part,index)=>part.pointer?
+    <button key={index} type="button" className="file-pointer" title={`Open in Files · ${part.pointer.source}`}
+      onClick={()=>{if(!projectId||part.pointer!.source==='candidate'&&!runId)return;
+        set({fileTarget:{...part.pointer!,id:Date.now()+Math.random(),projectId,runId}});}}
+      disabled={!projectId||part.pointer.source==='candidate'&&!runId}>▣ {part.pointer.label}</button>:
+    <span key={index}>{part.text}</span>)}</>;
+}
 const loadProjects = async () => {const projects=await request<Project[]>('/api/projects');
   const state=useView.getState();
   if(!state.projectId || !projects.some(project=>project.id===state.projectId))
@@ -453,7 +466,7 @@ function ConversationPanel() {
   return <div className="conversation"><div className="transcript">
     {conversation?.messages.map(message=><div className={`message ${message.role}`} key={message.id}>
       <div className="section-label">{message.role} · {time(message.createdAt)}{message.runId?` · run ${short(message.runId)}`:''}</div>
-      {message.content}
+      <FilePointerText content={message.content}/>
       {message.role==='user' && !message.id.startsWith('task_') && message.runState==='RUNNING' && message.runId &&
         <button onClick={()=>void interruptDiscussion(message.runId!)}>Interrupt discussion</button>}
       {message.role==='user' && message.runState==='AWAITING_USER' && <div className="chat-pause">
@@ -463,7 +476,7 @@ function ConversationPanel() {
           <button disabled={!chatAnswers[message.id]?.trim()} onClick={()=>void resumeDiscussion(message.id)}>Resume discussion</button></div></div>}
       </div>)}
     {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
-      <div className="message user"><div className="section-label">Request · {time(run.createdAt)}</div>{run.originalRequest}</div>}
+      <div className="message user"><div className="section-label">Request · {time(run.createdAt)}</div><FilePointerText content={run.originalRequest}/></div>}
       <RunActions/>
       </>
       : !conversation?.messages.length && <div className="empty">{projectId?'Enter a request.':'Select a project.'}</div>}
@@ -891,31 +904,60 @@ function CodePanel() {
 
 type FileListing={root:string;path:string;entries:Array<{name:string;path:string;kind:'file'|'directory';size:number}>};
 function FilesPanel(){
-  const projectId=useView(v=>v.projectId),runId=useView(v=>v.runId),set=useView(v=>v.set);
+  const projectId=useView(v=>v.projectId),runId=useView(v=>v.runId),target=useView(v=>v.fileTarget),set=useView(v=>v.set);
+  const activeTarget=target?.projectId===projectId&&(target.source==='project'||target.runId===runId)?target:null;
   const [path,setPath]=useState(''),[listing,setListing]=useState<FileListing|null>(null);
   const [filter,setFilter]=useState(''),[source,setSource]=useState<'project'|'candidate'>('project');
+  const [selectedFile,setSelectedFile]=useState<string|null>(null);
+  const [preview,setPreview]=useState<string|null>(null),[previewError,setPreviewError]=useState<string|null>(null);
   const base=source==='candidate'&&runId?`/api/runs/${encodeURIComponent(runId)}`:
     `/api/projects/${encodeURIComponent(projectId??'')}`;
   const load=async(next:string)=>{if(!projectId)return;
     try{const row=await request<FileListing>(`${base}/files?path=${encodeURIComponent(next)}`);
       setListing(row);setPath(row.path);
     }catch(error){set({error:String(error)});}};
-  useEffect(()=>{setPath('');setListing(null);void load('');},[projectId,runId,source]);
+  useEffect(()=>{if(activeTarget&&activeTarget.source!==source){setSource(activeTarget.source);return;}
+    if(source==='candidate'&&!runId){setSource('project');return;}
+    setPath('');setListing(null);setFilter('');
+    const next=activeTarget?.path??null;
+    setSelectedFile(next);
+    void load(next?next.split('/').slice(0,-1).join('/'):'');
+  },[projectId,runId,source,activeTarget?.id]);
   const fileUrl=(relativePath:string,download=false)=>`${base}/files/content?path=${encodeURIComponent(relativePath)}${download?'&download=1':''}`;
+  const selectedEntry=listing?.entries.find(entry=>entry.path===selectedFile&&entry.kind==='file');
+  const image=selectedFile&&/\.(png|jpe?g|webp|gif)$/i.test(selectedFile);
+  const textFile=selectedFile&&/\.(txt|md|mdx|json|jsonl|ya?ml|toml|xml|csv|tsv|html?|css|scss|js|jsx|mjs|cjs|ts|tsx|py|rb|rs|go|java|swift|kt|c|h|cpp|hpp|sh|zsh|bash|sql|log|svg)$/i.test(selectedFile);
+  useEffect(()=>{setPreview(null);setPreviewError(null);
+    if(!selectedFile||!selectedEntry||!textFile||selectedEntry.size>1_000_000)return;
+    const controller=new AbortController();
+    fetch(fileUrl(selectedFile),{signal:controller.signal,credentials:'same-origin'})
+      .then(async response=>{if(!response.ok)throw new Error(`Preview unavailable (${response.status})`);return response.text();})
+      .then(setPreview).catch(error=>{if(!controller.signal.aborted)setPreviewError(String(error));});
+    return()=>controller.abort();
+  },[projectId,runId,source,selectedFile,listing]);
   return <div className="panel pad file-panel">
     <div className="section-label">Directory <select aria-label="File source" value={source}
-      onChange={e=>setSource(e.target.value as 'project'|'candidate')}>
+      onChange={e=>{set({fileTarget:null});setSelectedFile(null);setSource(e.target.value as 'project'|'candidate');}}>
       <option value="project">Project</option><option value="candidate" disabled={!runId}>Selected run workspace</option>
     </select></div>
     <div className="file-root" title={listing?.root}>{listing?.root??'Select a project'}</div>
-    <div className="inline"><button disabled={!path} onClick={()=>void load(path.split('/').slice(0,-1).join('/'))}>Up</button>
+    <div className="inline"><button disabled={!path} onClick={()=>{setSelectedFile(null);void load(path.split('/').slice(0,-1).join('/'));}}>Up</button>
       <button disabled={!projectId} onClick={()=>void load(path)}>Refresh</button>
       <button disabled={!listing} onClick={()=>void navigator.clipboard.writeText(listing!.root)}>Copy root path</button></div>
     {path&&<div className="section-label">/{path}</div>}
     <input aria-label="Filter files" placeholder="Filter files" value={filter} onChange={e=>setFilter(e.target.value)}/>
+    {selectedFile&&<div className="file-preview"><div className="file-preview-header"><code>{selectedFile}</code>
+      <a href={fileUrl(selectedFile)} target="_blank" rel="noreferrer">Open</a>
+      <a href={fileUrl(selectedFile,true)} download={selectedFile.split('/').at(-1)}>Download</a>
+      <button className="subtle" onClick={()=>setSelectedFile(null)}>Close</button></div>
+      {!selectedEntry?<small>File unavailable in this directory.</small>:
+        image?<img src={fileUrl(selectedFile)} alt={selectedFile}/>:
+        textFile&&selectedEntry.size<=1_000_000?<pre>{previewError??preview??'Loading…'}</pre>:
+        <small>{selectedEntry.size>1_000_000?'Too large for inline preview. Use Open or Download.':'No inline preview for this file type. Use Open or Download.'}</small>}
+    </div>}
     {listing?.entries.filter(entry=>entry.name.toLowerCase().includes(filter.toLowerCase())).map(entry=><div className="file-entry" key={entry.path}>
-      {entry.kind==='directory'?<button className="row" onClick={()=>void load(entry.path)}>▸ {entry.name}/</button>:
-        <><span>{entry.name}</span><small>{entry.size.toLocaleString()} B</small>
+      {entry.kind==='directory'?<button className="row" onClick={()=>{setSelectedFile(null);void load(entry.path);}}>▸ {entry.name}/</button>:
+        <><button className="subtle file-name" onClick={()=>setSelectedFile(entry.path)}>{entry.name}</button><small>{entry.size.toLocaleString()} B</small>
           <a href={fileUrl(entry.path)} target="_blank" rel="noreferrer">Open</a>
           <a href={fileUrl(entry.path,true)} download={entry.name}>Download</a>
           <button className="subtle" onClick={()=>void navigator.clipboard.writeText(`${listing.root}/${entry.path}`)}>Copy path</button></>}
@@ -939,7 +981,7 @@ export function App() {
   const [compact,setCompact]=useState(()=>window.matchMedia('(max-width:800px)').matches);
   const compactRef=useRef(compact),wideRef=useRef(window.matchMedia('(min-width:1500px)').matches),rebuilding=useRef(false);
   const project = useView(v=>v.projects.find(p=>p.id===v.projectId)), connected=useView(v=>v.connected);
-  const error=useView(v=>v.error), approvals=useView(v=>v.approvals), set=useView(v=>v.set);
+  const error=useView(v=>v.error), approvals=useView(v=>v.approvals), fileTarget=useView(v=>v.fileTarget),set=useView(v=>v.set);
   const restore=(dock:DockviewApi,nextCompact:boolean,reset=false)=>{
     rebuilding.current=true;
     try{
@@ -987,6 +1029,12 @@ export function App() {
       localStorage.setItem(layoutKey(compactRef.current,wideRef.current),JSON.stringify({version:1,layout:dock.toJSON()}));
       setVisible(dock.panels.map(p=>p.id)); });
   };
+  useEffect(()=>{if(!api||!fileTarget)return;
+    const existing=api.getPanel('files');
+    if(existing)existing.api.setActive();
+    else api.addPanel({id:'files',component:'files',title:labels.files,
+      position:api.activePanel?{referencePanel:api.activePanel.id,direction:'within'}:undefined});
+  },[api,fileTarget?.id]);
   useEffect(()=>{const media=window.matchMedia('(max-width:800px)'),wideMedia=window.matchMedia('(min-width:1500px)');
     const change=(event:MediaQueryListEvent)=>{
     compactRef.current=event.matches;setCompact(event.matches);if(api)restore(api,event.matches);
