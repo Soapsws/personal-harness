@@ -64,6 +64,22 @@ Desktop's local projects can attach multiple folders, set a primary folder, and 
 
 An **agent** in the interface is a recorded Codex role invocation, such as a worker or reviewer. An **event** is a timestamped fact the supervisor recorded. **Evidence** means tests, reviews, findings, checkpoints, and other records used to support a decision. None of these terms implies that a mock run wrote code.
 
+### Plain terms and stored labels
+
+| What to call it | Technical label you may see | Literal meaning |
+| --- | --- | --- |
+| **Supervisor** | `engine` event source | The Personal Harness process that records run state and coordinates roles. It is not the model or Codex App Server. |
+| **Codex backend** | `codex` event source, App Server | The separate Codex process that runs model turns and reports their activity. |
+| **Your action** | `human` event source | A request, answer, or decision recorded from the interface. |
+| **Demo simulator** | `mock` event source | No-model backend used for a demonstration run. |
+| **Attempt** | run | One execution of a request, with its own ID and evidence. |
+| **Work unit** | task | A stage or node inside a run. |
+| **Proposed code** | candidate / worktree | An isolated copy and commit; your original directory changes only after Apply. |
+| **Original directory** | primary checkout / source root | The folder you registered as a project. |
+| **Role invocation** | agent / session | One worker, reviewer, or other role call; it is not another user account. |
+
+The UI displays **supervisor** for events stored with source `engine`. The stored label still appears in event detail for matching logs and API data.
+
 ## 2. Learn the interface with one mock run
 
 ### Before you begin
@@ -112,15 +128,15 @@ The **Conversation** panel has one request field and three initial actions:
 | **Plan task** | A read-only context agent inspects the selected directory, proposes a mode and steps, and lists uncertainties or questions. It creates no coding run. | Yes | No repository implementation workflow |
 | **Mock demo** | Creates a simulated run directly. | No | No source edit |
 
-After **Plan task**, read the proposal. Enter feedback and click **Revise** to challenge its mode, scope, steps, or assumptions; this resumes the planning thread and returns a new revision. Repeat as needed. **Confirm task and run** starts the selected live mode only for the exact request and current proposal revision. Changing the request or Runtime settings requires a new proposal. The service checks the proposal and confirmation before it opens an implementation backend; the run uses that saved routing decision instead of making a second root classification. A conversation can contain several requests and runs.
+After **Plan task**, read the proposal. Enter feedback and click **Revise** to challenge its mode, scope, steps, or assumptions; this resumes the planning thread and returns a new revision. Repeat as needed. **Confirm task and run** starts the selected live mode only for the exact request and current proposal revision. Changing the request or Settings requires a new proposal. The service checks the proposal and confirmation before it opens an implementation backend; the run uses that saved routing decision instead of making a second root classification. A conversation can contain several requests and runs.
 
 A Personal Harness conversation keeps one Codex App Server thread for **Ask (live)**. Later Ask turns resume that thread, including after the supervisor restarts, so the App Server carries its conversation history. Model, reasoning effort, permissions, and selected external tools are set for the new turn; they do not require a fresh chat. An Ask already in progress or paused for quota must finish or resume before another Ask can start in that conversation. Chats created before this change continue from their latest completed Ask thread, but older messages omitted by the previous eight-message shortcut cannot be restored to that thread. Planning uses its own read-only thread, retained through proposal revisions. The coding roles use separate threads for the confirmed request; earlier Ask messages are not automatically passed to them. Put any decision they need in the task request or project instructions.
 
 When a live Ask turn pauses for a resource decision, its message shows a question, a field for your answer, and **Resume discussion**. An active Ask turn may show **Interrupt discussion**. Those controls concern the discussion, not a separate coding run.
 
-### Runtime settings for the next request
+### Settings for the next request
 
-Open **Runtime** from the panel row. These choices are saved for the selected project and restored after reopening the app or switching back to that project. Change or clear any choice there; it applies to the next Ask or proposal. An active turn keeps its launch snapshot. A live run must use the settings saved with its proposal, so changing settings after planning requires a new proposal.
+Open **Settings** from the panel row. These choices are saved for the selected project and restored after reopening the app or switching back to that project. Change or clear any choice there; it applies to the next Ask or proposal. An active turn keeps its launch snapshot. A live run must use the settings saved with its proposal, so changing settings after planning requires a new proposal.
 
 | Control | Effect |
 | --- | --- |
@@ -128,8 +144,8 @@ Open **Runtime** from the panel row. These choices are saved for the selected pr
 | **Reasoning** | Selects an effort supported by that model. **Model default** leaves effort to Codex. Changing model clears the effort selector. |
 | **Approvals** | **Decline requests** declines tool permission requests. **Ask me** can show supported file or permission requests in Conversation; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Coding-run `commandExecution` escalation requests are automatically declined before reaching Conversation. Read-only roles cannot receive an accepted file or command permission through this control. Selected external tools can still request their own per-action MCP approval in Ask or worker turns. |
 | **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. The app mention is offered to Ask and implementation workers, not independent reviewers or the blind tester. Some app workflows request interactive input or MCP elicitation that this client does not yet handle. Tool invocation has not been tested in a live turn. |
-| **External tools** | Opts the next Ask or implementation worker into an isolated browser, Roblox Studio, or Mac app MCP server. **Check** tests the MCP handshake without a model turn or GUI action. Routing, review, and blind-test roles receive no selected tools. |
-| **Account** | Shows account-wide quota as **percent left**, plus lifetime and peak daily token counts returned by App Server. These are not precise costs for the selected run. **Unknown** means no usable value was returned. **Refresh** reads the catalog again without making a model turn. |
+| **External tools** | Saves which tools the next Ask or implementation worker may use: isolated browser, Roblox Studio, or Mac app MCP server. **Check** tests the MCP handshake without a model turn or GUI action. Routing, review, and blind-test roles receive no selected tools. |
+| **Account quota** | At the top, shows account-wide quota as **percent left**. Historical lifetime and peak daily token counts are in a disclosure below. None of these is precise cost for the selected run. **Unknown** means no usable value was returned. **Refresh** reads the catalog again without making a model turn. |
 
 The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions. The project defaults are stored by the local supervisor, so another browser window using the same supervisor reads the same defaults; a window already open may need a refresh to pick up a change made elsewhere.
 
@@ -137,7 +153,9 @@ The composer shows a compact summary of these settings. A request records its ch
 
 ### External tool choices
 
-In **Runtime**, select only the tools needed for the next request. The choices are independent of **App** mentions and do not change Desktop's MCP configuration:
+In **Settings**, select only the tools needed for the next request. The choices are independent of **App** mentions and do not change Desktop's MCP configuration:
+
+They begin **off** so external access is an explicit project choice. Selecting a tool exposes it to the next Ask or worker, and its MCP process may start for that turn. An unchecked idle tool is not running merely because its checkbox exists; conserving resources is secondary to limiting tool reach. Your selections persist for the project until you clear them. This is separate from the one-time macOS permissions granted to Open Computer Use.
 
 | Tool | Current setup | What **Check** proves | What remains unproven |
 | --- | --- | --- | --- |
@@ -218,7 +236,7 @@ The **Runs** list tells you whether an *attempt* is active, paused, or finished.
 | **Inspector** | “What is the selected run's current summary and recorded evidence?” It shows state, mode, counts, latest event, tasks, and selected-agent details. | Counts reflect recorded data; zero does not mean a hidden test passed. |
 | **Agents** | “Which roles ran, when, and with what status?” Selecting a row sends its details to Inspector. | It does not expose a complete public Codex transcript. |
 | **Inspector → Tasks and checks** | “Which test outcomes and review findings were recorded?” | Each result is grouped under its task for the selected run, not every test in the repository. |
-| **Resources** | “What quota and Mode 3 energy information was reported?” | `unknown` means no usable sample; it is not zero usage. |
+| **Settings** | “How much account quota remains, and what will the next request use?” | Quota is account-level; it is not the selected run's token consumption. |
 | **Diff** | “What patch belongs to the candidate commit?” | Mock and failed runs may have no candidate diff. Very large diffs can be truncated. |
 
 Events are particularly useful when the screen appears to stop: find the latest event, then compare it with the run state and any pending question. An event's color encodes its category; it is not a success verdict by itself.
@@ -231,9 +249,11 @@ These are **reading examples**, not live exercises:
 - **Mode 3 defect:** a blind test exposes a defect on a candidate. An independent code-aware reviewer confirms it, so the energy ledger records a reward for the distinct defect. After a repair, a linked regression test passes and the reviewer verifies resolution; the outstanding energy contribution falls, while the original discovery event remains in history. A mere claim of repair is insufficient. Read the test result, review, and energy events together.
 - **Mode 4 composition:** several child nodes can be ready at once; a dependent node waits for their accepted outputs. The integration node checks the combined result. Click each node to read its scope and dependencies, then **Open child run →** for that child's own evidence. The parent is satisfied only after its required graph, including integration, passes. A failed original attempt remains recorded even if a later recovery attempt succeeds.
 
-## 6. Understand Resources and Memory
+## 6. Understand quota, energy, and Memory
 
-**Resources** may show quota windows, a trend chart, and energy events. Rings and chart show **percent left**: a reported 33% used becomes 67% left. Quota is based on samples the account actually reports; some windows may be unavailable or stale. The application does not infer exact monetary cost from a quota percentage. The displayed **Energy Δ** is the sum of recorded Mode 3 energy changes for the selected run, not a universal quality score. A verified repair can reduce the outstanding reward for an adversarially confirmed defect; discovery remains in the event history.
+**Settings** starts with account quota windows. A ring showing **67% left** means the account source reported 33% used. This is a rate-limit measure for the account, **not token consumption for the selected run**. It does not establish exact cost. Historical lifetime and peak daily token counts are under a disclosure in the same section.
+
+Mode 3's **energy** is an internal concern ledger, not physical energy or model tokens. It is now in **Inspector → Adversarial energy · debug**, shown only when the run has records. Expand it for up to 200 recent signed changes, task IDs, policy versions, and saved evidence JSON. A verified repair may reduce outstanding concern without erasing the original defect event. This debug view is not a quality score.
 
 **Memory** is the supervisor's local, project-scoped record store. Its tabs are:
 
@@ -256,7 +276,7 @@ Select the run in Projects. Its actions and questions appear in **Conversation**
 4. **Idle or paused run:** **Cancel run** asks for confirmation. It does not cancel an active role invocation.
 5. **Change the request:** expand **Follow-up scope changes**, enter the new requirement, then click **Record proposed change**. The existing run keeps its original request. After the source run finishes, **Draft new task from change** copies a linked follow-up into the composer; inspect and launch it yourself. **Remove link** detaches that draft from the recorded change.
 
-External tool and permission approval requests also appear in Conversation. Read the exact tool, target, and reason before choosing **Allow once** or **Decline**. Runtime configures defaults; it no longer holds the approval queue.
+External tool and permission approval requests also appear in Conversation. Read the exact tool, target, and reason before choosing **Allow once** or **Decline**. Settings configures defaults; it no longer holds the approval queue.
 
 Some interruption and pause points cannot be resumed automatically. When that happens, use the saved run record to understand what completed, then start a new attempt or reconcile the isolated worktree. The app does not silently replay uncertain external work.
 
@@ -283,7 +303,7 @@ For one repository, Apply uses a Git **fast-forward** with expected commit check
 | **Confirm task and run** is unavailable | The request changed, the proposal was already used, or another submission is in progress. | Revise or create a proposal for the current task and settings. |
 | A coding run fails before editing | The repository may be dirty, authentication may be unavailable, or a required boundary may have failed. | Read the error banner and latest Events. |
 | `AWAITING_USER` | The supervisor recorded a question or resource pause. | Open Conversation; answer, then use an offered resume/recovery action. |
-| Resources says `unknown` | No usable quota or energy sample was recorded. | Do not treat it as zero; inspect Events for resource reporting. |
+| Settings shows quota `unknown` | The account endpoint supplied no usable quota window. | Do not treat it as unlimited or zero; refresh when signed in. |
 | Inspector shows `0` tests | No test evidence was recorded for this run. | Check the selected mode; Mock and Mode 1 do not require Mode 3's test workflow. |
 | Apply is unavailable | No accepted candidate, or an apply precondition is unmet. | Read the exact reason in Diff and inspect Git state. |
 | The browser was closed during work | The supervisor continued locally. | Reopen with **Open Terminal**; select the run. |
@@ -332,11 +352,11 @@ Each row is **one invocation of a role**. The same role can appear several times
 
 The status is the invocation outcome, not necessarily the whole run outcome. **Task** is the work unit it served; **Session** is the backend thread ID if one was reported; the time is when it started. A dash for Session means none was recorded. Clicking a row selects that invocation in **Inspector**, where you can see related checkpoints, thread handoffs, and recent events. This separation helps explain a run with multiple workers or review rounds without flattening them into one chat transcript.
 
-### Resources: capacity and concern evidence
+### Settings quota and Inspector debug evidence
 
-**Runtime → Account** shows account-wide quota windows and usage returned by Codex App Server. A ring reading **67% left** means the source reported 33% used; it is not a per-run token budget. **Refresh** asks for current account data. Lifetime and peak daily token counts are historical account figures, not tokens consumed by the selected task.
+**Settings → Account quota** is at the top of the panel. It shows account-wide rate-limit windows returned by Codex App Server. A ring reading **67% left** means the source reported 33% used; it is not a per-run token budget or a measurement of this run's consumption. **Refresh** asks for current account data. Historical lifetime and peak daily token counts are in **Historical token totals** below the rings.
 
-**Resources** is scoped to the selected run. **Quota** says when a usable account sample was reported. Each window has its own percent left and reset time, when supplied. The chart needs at least two samples for one window, and it plots percent left over time. `unknown` means the source did not report a usable value. **Energy Δ** is a Mode 3 concern ledger, not physical energy, model tokens, or task quality. A new confirmed defect can add to it; a verified resolution subtracts from the current outstanding concern. **Energy events** show each task ID, signed change, and policy version. A Mock or simple Mode 1 run can have no energy events at all.
+The run can still record account quota snapshots for audit and resource admission, but the interface does not present those snapshots as a run cost. **Inspector → Adversarial energy · debug** appears only for runs with Mode 3 energy records. It includes every loaded record's task ID, signed change, policy version, and evidence JSON. A new confirmed defect can add to outstanding concern; a verified resolution can subtract it. Mock and simple Mode 1 runs usually have no such records.
 
 ### Conversation: actions on the selected run
 

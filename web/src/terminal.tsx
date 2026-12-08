@@ -8,7 +8,6 @@ import type { ApiRun as Run, ApiConversation as Conversation, ApiConversationSum
 import { isApiEvent } from '../../src/shared-api.ts';
 import { isApiRun, isApiConversation, isApiConversationSummary, isApiInspection } from '../../src/read-validation.ts';
 const GraphCanvas=lazy(()=>import('./GraphCanvas.tsx'));
-const QuotaPlot=lazy(()=>import('./QuotaPlot.tsx'));
 const UiDiagnostics=lazy(()=>import('./UiDiagnostics.tsx'));
 
 type Project = { id: string; repoPath: string; createdAt: string;folderId:string|null;rootCount:number;
@@ -101,6 +100,7 @@ const eventTone = (type:string) => {
   if(['artifact','candidate','memory','mock','fixture'].includes(category))return 'tone-green';
   return 'tone-muted';
 };
+const sourceLabel=(source:string)=>source==='engine'?'supervisor':source;
 const loadProjects = async () => {const projects=await request<Project[]>('/api/projects');
   const state=useView.getState();
   if(!state.projectId || !projects.some(project=>project.id===state.projectId))
@@ -502,7 +502,7 @@ function RuntimePanel() {
   const projectId=useView(v=>v.projectId),runtimeReady=useView(v=>v.runtimeReady);
   const toolIds=useView(v=>v.toolIds);
   const toolChecks=useView(v=>v.toolChecks);
-  const approvals=useView(v=>v.approvals),set=useView(v=>v.set);
+  const set=useView(v=>v.set);
   const [refreshing,setRefreshing]=useState(false);
   const [checking,setChecking]=useState<string|null>(null);
   const selected=capabilities?.models.find(item=>item.model===model)??
@@ -517,9 +517,21 @@ function RuntimePanel() {
     set({toolChecks:{...useView.getState().toolChecks,[id]:result}});
   }catch(error){set({error:String(error)});}finally{setChecking(null);}};
   return <div className="panel pad runtime-panel">
-    <div className="section-label">Project runtime · {projectId?'saved for this project':'select a project'} <button className="tiny" disabled={refreshing}
+    <div className="section-label">Account quota <button className="tiny" disabled={refreshing}
       onClick={()=>{setRefreshing(true);void loadCapabilities().catch(error=>set({error:String(error)}))
         .finally(()=>setRefreshing(false));}}>Refresh</button></div>
+    {capabilities ? <>{accountWindows.length?accountWindows.map(([name,window])=><QuotaGauge key={name} label={`${name} quota`}
+      usedPercent={window.usedPercent} detail={resetLabel(window.resetsAt)}/> ):
+      <QuotaGauge label="Account quota" usedPercent={null}/>}
+      <p className="muted">Account rate limit, not tokens used by this run.</p>
+      <details className="panel-help"><summary>Historical token totals</summary>
+        <div className="metric"><span>Lifetime tokens</span><code>{typeof capabilities.usage?.summary?.lifetimeTokens==='number'?
+          capabilities.usage.summary.lifetimeTokens.toLocaleString():'unknown'}</code></div>
+        <div className="metric"><span>Peak daily tokens</span><code>{typeof capabilities.usage?.summary?.peakDailyTokens==='number'?
+          capabilities.usage.summary.peakDailyTokens.toLocaleString():'unknown'}</code></div>
+      </details>{Object.entries(capabilities.errors).map(([key,value])=><small key={key}>{key}: {value}</small>)}</>:
+      <p className="muted">Account data unavailable. Refresh after signing in.</p>}
+    <div className="section-label">Project settings · {projectId?'saved for this project':'select a project'}</div>
     <div className="runtime-controls"><label>Model<select aria-label="Model" value={model} disabled={!runtimeReady}
       onChange={e=>setRuntimeDefaults({model:e.target.value,effort:''})}><option value="">Account default</option>
       {capabilities?.models.map(item=><option key={item.model} value={item.model}>
@@ -533,7 +545,7 @@ function RuntimePanel() {
       <label>App<select aria-label="Connected app" value={appId} disabled={!runtimeReady} onChange={e=>setRuntimeDefaults({appId:e.target.value})}>
         <option value="">None</option>{capabilities?.apps.filter(app=>app.callable).map(app=><option key={app.id}
           value={app.id}>{app.name}</option>)}</select></label></div>
-    <div className="section-label">External tools · next Ask or worker</div>
+    <div className="section-label">External tools · saved for this project</div>
     <div className="tool-list">{capabilities?.localTools?.map(tool=><label key={tool.id} className="tool-row">
       <input type="checkbox" aria-label={tool.name} checked={toolIds.includes(tool.id)} disabled={!runtimeReady||!tool.installed}
         onChange={e=>setRuntimeDefaults({toolIds:e.target.checked?[...toolIds,tool.id]:toolIds.filter(id=>id!==tool.id)})}/>
@@ -543,18 +555,7 @@ function RuntimePanel() {
       {toolChecks[tool.id]&&<small>{toolChecks[tool.id].status} · {toolChecks[tool.id].toolCount} tools
         {toolChecks[tool.id].permissions&&` · Accessibility ${toolChecks[tool.id].permissions?.accessibility===true?'on':'missing'} · Screen Recording ${toolChecks[tool.id].permissions?.screenRecording===true?'on':'missing'}`}</small>}
     </label>)}</div>
-    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. A selected tool action may request approval in Conversation. Some read-only calls do not prompt. Routing, review, and blind-test roles do not receive these tools.</p>
-    <div className="section-label">Account</div>
-    {capabilities ? <>
-      {accountWindows.length?accountWindows.map(([name,window])=><QuotaGauge key={name} label={`${name} quota`}
-        usedPercent={window.usedPercent} detail={resetLabel(window.resetsAt)}/> ):
-        <QuotaGauge label="Account quota" usedPercent={null}/>}
-      <div className="metric"><span>Lifetime tokens</span><code>{typeof capabilities.usage?.summary?.lifetimeTokens==='number'?
-        capabilities.usage.summary.lifetimeTokens.toLocaleString():'unknown'}</code></div>
-      <div className="metric"><span>Peak daily tokens</span><code>{typeof capabilities.usage?.summary?.peakDailyTokens==='number'?
-        capabilities.usage.summary.peakDailyTokens.toLocaleString():'unknown'}</code></div>
-      {Object.entries(capabilities.errors).map(([key,value])=><small key={key}>{key}: {value}</small>)}
-    </>:<p className="muted">Codex catalog unavailable. Refresh after signing in.</p>}
+    <p className="muted">Tools start only for selected Ask or worker turns. They begin off to keep external access explicit, not because idle checkboxes consume substantial resources. Check verifies the MCP connection only. Browser uses a separate session; Mac apps need Accessibility and Screen Recording. Tool approvals appear in Conversation. Routing, review, and blind-test roles do not receive these tools.</p>
     <p className="muted">Saved per project. Changes affect new turns and tasks; active work keeps its launch settings. Coding commands outside the candidate are denied. Review each external tool or additional-access request before allowing it.</p>
   </div>;
 }
@@ -627,14 +628,14 @@ function EventPanel() {
     onChange={e=>setFilter(e.target.value)}/><select aria-label="Filter event task" value={taskFilter}
       onChange={e=>setTaskFilter(e.target.value)}><option value="">All tasks</option>{choices.tasks.map(id=><option key={id} value={id}>{short(id)}</option>)}</select>
     <select aria-label="Filter event source" value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}>
-      <option value="">Sources · {choices.sources.length} seen</option>{choices.sources.map(source=><option key={source} value={source}>{source}</option>)}</select>
+      <option value="">Sources · {choices.sources.length} seen</option>{choices.sources.map(source=><option key={source} value={source}>{sourceLabel(source)}</option>)}</select>
     <select aria-label="Filter event type" value={typeFilter} onChange={e=>setTypeFilter(e.target.value)}>
       <option value="">Types · {choices.types.length} seen</option>{typeGroups.map(([category,types])=><optgroup key={category} label={category}>
         {types.map(type=><option key={type} value={type}>{type}</option>)}</optgroup>)}</select>
     <button disabled={!all.length||loadingOlder||exhausted||older.length>=5000}
     onClick={()=>void loadOlder()}>{loadingOlder?'Loading…':'Older'}</button><span>{rows.length} shown</span></div>
     <details className="event-help"><summary>What do source, type, and JSON mean?</summary>
-      <p><b>Source</b> is who recorded the event: engine, Codex, human, or mock. <b>Type</b> names what happened.
+      <p><b>Source</b> is who recorded the event: supervisor (stored as engine), Codex, human, or mock. <b>Type</b> names what happened.
         The menu lists types seen in loaded events for the selected run; longer runs show more. <b>JSON</b> is the event’s
         exact stored fields. Open it when checking a transition, ID, reason, or tool result.</p></details>
     <div ref={parent} className="event-scroll"><div style={{height:virtual.getTotalSize(),position:'relative'}}>
@@ -642,10 +643,10 @@ function EventPanel() {
         className={`event-row ${selectedId===event.id?'active':''}`} style={{position:'absolute',top:item.start,height:item.size,width:'100%'}}
         onClick={()=>setSelectedId(event.id)}><code>{event.sequence}</code><time>{time(event.at)}</time>
         <span className={`protocol ${eventTone(event.type)}`}>{event.type}</span>
-        <small className={`protocol ${event.source==='mock'?'tone-green':event.source==='engine'?'tone-muted':'tone-cyan'}`}>{event.source}</small></button>; })}
+        <small className={`protocol ${event.source==='mock'?'tone-green':event.source==='engine'?'tone-muted':'tone-cyan'}`} title={event.source}>{sourceLabel(event.source)}</small></button>; })}
     </div></div>{selected && <div className="event-detail"><div><strong>{selected.type}</strong><button className="subtle"
       aria-label="Close event detail" onClick={()=>setSelectedId(null)}>×</button></div>
-      <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {selected.source}</small>
+      <small>#{selected.sequence} · {new Date(selected.at).toLocaleString()} · {sourceLabel(selected.source)}{selected.source==='engine'?' (engine)':''}</small>
       <small>Run {short(selected.runId)} · Task {short(selected.taskId)}</small>
       <div className="section-label">Recorded fields · JSON</div><pre>{JSON.stringify(selected.payload,null,2)}</pre></div>}</div>;
 }
@@ -707,6 +708,13 @@ function InspectorPanel() {
         </div>}</div>})}
     {!!inspection?.invocations.length && <><div className="section-label">Recent agents</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
       <span className="tone-blue">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
+    {!!inspection?.energy.length && <details className="panel-help energy-debug"><summary>Adversarial energy · debug · {inspection.energy.length} records</summary>
+      <p>Showing up to 200 recent changes. Positive means new pressure; a verified resolution can subtract it. Read each record's evidence to interpret the change.</p>
+      {inspection.energy.map(item=><div className="energy-record" key={item.id}>
+        <div><code>Task {short(item.taskId)}</code><b className={item.delta>0?'tone-orange':'tone-green'}>{item.delta>0?'+':''}{item.delta}</b>
+          <small>Policy {item.policyVersion}</small></div>
+        <pre>{item.evidenceJson}</pre></div>)}
+    </details>}
     {primary?.candidateCommit && <div className="metric"><span>Candidate</span><code>{short(primary.candidateCommit)}</code></div>}</>:
     <div className="empty">No run selected.</div>}</div>;
 }
@@ -723,25 +731,6 @@ function AgentPanel() {
     <div><strong>{item.role}</strong> <b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>
     <small>Task {short(item.taskId)} · Session {short(item.sessionId)} · {time(item.startedAt)}</small></button>) :
     <div className="empty">No agents recorded.</div>}</div>;
-}
-
-function ResourcePanel() {
-  const inspection=useView(v=>v.inspection);
-  const quota=inspection?.resources.map(row=>({at:row.at,sample:JSON.parse(row.sampleJson)})).find(row=>row.sample.kind==='account_quota');
-  const energy=inspection?.energy.reduce((sum,row)=>sum+row.delta,0);
-  return <div className="panel pad"><details className="panel-help"><summary>How to read resources</summary>
-    <p>Quota is the account limit reported during this run; the ring and chart show percent left.
-      Energy is a Mode 3 concern ledger: confirmed new defects increase it, verified resolutions decrease it.
-      An unknown value means no usable sample was reported.</p></details>
-    <div className="metric"><span>Quota</span><b>{quota ? `reported ${time(quota.at)}`:'unknown'}</b></div>
-    <Suspense fallback={<p className="muted">Loading chart…</p>}><QuotaPlot samples={inspection?.resources ?? []}/></Suspense>
-    {quota?.sample.windows?.map((window:{id:string;usedPercent:number;resetsAt:string|null})=><QuotaGauge key={window.id}
-      label={`${window.id} quota`} usedPercent={window.usedPercent}
-      detail={resetLabel(window.resetsAt)}/>)}
-    <div className="metric"><span>Energy Δ</span><b>{energy ?? 'unknown'}</b></div>
-    <div className="section-label">Energy events</div>{inspection?.energy.slice(-20).map(row=><div className="detail" key={row.id}>
-      <code>{short(row.taskId)}</code><b>{row.delta>0?'+':''}{row.delta}</b><small>{row.policyVersion}</small></div>)}
-    {!inspection && <div className="empty">No run selected.</div>}</div>;
 }
 
 function MemoryPanel() {
@@ -935,13 +924,13 @@ function FilesPanel(){
 }
 
 const panels = { projects: ProjectPanel, conversation: ConversationPanel, runtime: RuntimePanel, graph: GraphPanel,
-  events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
+  events: EventPanel, inspector: InspectorPanel, agents: AgentPanel,
   memory: MemoryPanel, code: CodePanel, files:FilesPanel };
-const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', runtime:'Runtime', graph:'Graph',
-  events:'Events', inspector:'Inspector', agents:'Agents', resources:'Resources',
+const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', runtime:'Settings', graph:'Graph',
+  events:'Events', inspector:'Inspector', agents:'Agents',
   memory:'Memory', code:'Diff',files:'Files' };
-const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v7':
-  wide?'personal-harness-layout-wide-v7':'personal-harness-layout-v7';
+const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v8':
+  wide?'personal-harness-layout-wide-v8':'personal-harness-layout-v8';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
@@ -972,8 +961,6 @@ export function App() {
         dock.addPanel({id:'inspector',component:'inspector',title:labels.inspector,initialHeight:300,position:{referencePanel:'graph',direction:'below'}});
         if(wideRef.current){
           dock.addPanel({id:'agents',component:'agents',title:labels.agents,position:{referencePanel:'graph',direction:'right'}});
-          dock.addPanel({id:'resources',component:'resources',title:labels.resources,initialHeight:300,
-            position:{referencePanel:'agents',direction:'below'}});
         }
         requestAnimationFrame(()=>{
           dock.getPanel('projects')?.group.api.setSize({width:220});

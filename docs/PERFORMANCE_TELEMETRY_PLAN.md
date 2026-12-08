@@ -22,7 +22,7 @@ Do not add child process totals to parent totals without checking for overlap. R
 
 ## Notification shape
 
-One notification per meaningful run transition: waiting for user, completed, failed, or interrupted. Include run ID, project name, result, wall time, reported model tokens if available, peak measured memory, and the most relevant next action. The notification opens the run's Inspector/Resources view. Show a small provenance marker so sampled, backend-reported, and unavailable figures are distinguishable. Do not put raw JSON or a full event log in the notification.
+One notification per meaningful run transition: waiting for user, completed, failed, or interrupted. Include run ID, project name, result, wall time, reported model tokens if available, peak measured memory, and the most relevant next action. The notification opens the run's Inspector view. Show a small provenance marker so sampled, backend-reported, and unavailable figures are distinguishable. Do not put raw JSON or a full event log in the notification.
 
 ## Benchmark sequence
 

@@ -167,6 +167,11 @@ code, time { font-size: 10.5px; }
 .apply-review { display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
 .apply-review span { color: var(--label); }
+.energy-debug { margin-top: 12px; }
+.energy-record { padding: 6px 0; border-top: 1px solid var(--line-soft); }
+.energy-record > div { display: flex; align-items: center; gap: 10px; }
+.energy-record pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--muted); font: 10.5px/1.4 var(--font-data); }
 
 .graph-node, .react-flow__node-default.graph-node {
   color: var(--ink); background: #080808; border: 1px solid #77736b;

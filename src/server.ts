@@ -576,7 +576,7 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
       tests: taskRows(`SELECT id,task_id AS taskId,candidate_commit AS candidateCommit,outcome,
         evidence_json AS evidenceJson FROM test_evidence WHERE task_id=? ORDER BY rowid DESC LIMIT 100`),
       energy: taskRows(`SELECT id,task_id AS taskId,delta,policy_version AS policyVersion,
-        evidence_json AS evidenceJson FROM energy_events WHERE task_id=? ORDER BY rowid LIMIT 200`),
+        evidence_json AS evidenceJson FROM energy_events WHERE task_id=? ORDER BY rowid DESC LIMIT 200`),
       resources: store.db.prepare('SELECT at,sample_json AS sampleJson FROM resource_samples WHERE run_id=? ORDER BY rowid DESC LIMIT 100')
         .all(runId),
       humanRequests: taskRows(`SELECT id,task_id AS taskId,status,question,answer FROM human_requests WHERE task_id=? ORDER BY rowid DESC LIMIT 100`)
