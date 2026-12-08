@@ -72,6 +72,21 @@ try{
   execFileSync('/usr/bin/swiftc',['-sdk',sdk,'-module-cache-path',moduleCache,
     '-O','-target',`${process.arch}-apple-macosx14.0`,
     join(project,'launcher/MacLauncher.swift'),'-o',join(contents,'MacOS/PersonalHarness')],{stdio:'inherit'});
+  const picker=join(resources,'FolderPicker.app'),pickerContents=join(picker,'Contents');
+  mkdirSync(join(pickerContents,'MacOS'),{recursive:true});
+  writeFileSync(join(pickerContents,'Info.plist'),`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Personal Harness Folder Picker</string>
+<key>CFBundleIdentifier</key><string>local.personal-harness.folder-picker</string>
+<key>CFBundleExecutable</key><string>FolderPicker</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+</dict></plist>\n`);
+  execFileSync('/usr/bin/swiftc',['-sdk',sdk,'-module-cache-path',moduleCache,
+    '-O','-target',`${process.arch}-apple-macosx14.0`,
+    join(project,'launcher/FolderPicker.swift'),'-o',join(pickerContents,'MacOS/FolderPicker')],{stdio:'inherit'});
+  execFileSync('/usr/bin/codesign',['--force','--sign','-',picker],{stdio:'inherit'});
   execFileSync('/usr/bin/codesign',['--force','--sign','-',node],{stdio:'inherit'});
   // Sign only the launcher. A deep re-sign would replace the native MCP helper's
   // Developer ID signature and break macOS Screen Recording consent.

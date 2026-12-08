@@ -32,7 +32,7 @@ An **agent** is a recorded role invocation, such as worker or reviewer. An **eve
 
 ### 2. Safe first exercise: one Mock run
 
-1. In **Projects**, select a registered repository or add the absolute path to the top level of a Git repository. The current run path requires a clean original checkout because it creates a separate worktree.
+1. In **Projects**, select a registered repository, or use **Browse…** to choose a folder and then **Add**. You can still type its absolute path. The current run path requires a clean original checkout because it creates a separate worktree.
 2. Create or select a **Conversation**. Type a harmless demonstration request in **Request**.
 3. Click **Mock demo**. **Ask (live)** and **Plan task** use a model; they are not part of this exercise.
 4. Select the resulting run under **Runs**. A completed mock should read `SATISFIED`. This means the simulation finished; it says nothing about code correctness.

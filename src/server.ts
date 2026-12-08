@@ -31,6 +31,7 @@ import { AppServer } from './spike.ts';
 import { ExperienceService } from './learning.ts';
 import type { AgentBackend } from './core.ts';
 import { chooseMode, validateDecision } from './router.ts';
+import { pickDirectory } from './directory-picker.ts';
 
 type StartRun = { projectId: string; request: string; key: string; mode: 1 | 2 | 3 | 4 | 'mock';
   conversationId?: string; sourceAmendmentId?: string; options:CodexBackendOptions;
@@ -362,6 +363,15 @@ export async function buildServer(store: Store, accessToken = randomBytes(32).to
   app.post('/api/projects', { schema: { body: commandSchemas.registerProject } }, async (request, reply) => {
     try { return { projectId: store.registerProject(stringField(request.body, 'repoPath', 4096)) }; }
     catch (error) { return reply.code(400).send({ error: String(error) }); }
+  });
+  let directoryPickerOpen=false;
+  app.post('/api/projects/pick-directory',async(_request,reply)=>{
+    if(process.platform!=='darwin')return reply.code(501).send({error:'macOS folder picker unavailable'});
+    if(directoryPickerOpen)return reply.code(409).send({error:'folder picker already open'});
+    directoryPickerOpen=true;
+    try{return await pickDirectory();}
+    catch(error){return reply.code(500).send({error:String(error)});}
+    finally{directoryPickerOpen=false;}
   });
   app.get('/api/projects/:id/runtime',async(request,reply)=>{
     try{return runtimeDefaults((request.params as any).id);}

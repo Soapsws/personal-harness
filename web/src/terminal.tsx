@@ -273,6 +273,7 @@ function ProjectPanel() {
   const projectFolders=useView(v=>v.projectFolders),conversationFolders=useView(v=>v.conversationFolders);
   const runId = useView(v => v.runId), set = useView(v => v.set);
   const [path, setPath] = useState('');
+  const [picking,setPicking]=useState(false);
   const [combineId,setCombineId]=useState('');
   const [newProjectFolder,setNewProjectFolder]=useState(''),[newConversationFolder,setNewConversationFolder]=useState('');
   const [projectName,setProjectName]=useState(''),[projectInstructions,setProjectInstructions]=useState('');
@@ -287,6 +288,11 @@ function ProjectPanel() {
       await loadProjects(); set({ projectId: row.projectId, runId: null, conversationId:null }); setPath(''); }
     catch (error) { set({ error: String(error) }); }
   };
+  const pickDirectory=async()=>{if(picking)return;setPicking(true);
+    try{const result=await request<{path?:string;cancelled?:boolean}>('/api/projects/pick-directory',{
+      method:'POST',body:'{}'});
+      if(result.path)setPath(result.path);
+    }catch(error){set({error:String(error)});}finally{setPicking(false);}};
   const combine=async()=>{if(!projectId||!combineId||projectId===combineId)return;
     try{const row=await request<{projectId:string}>('/api/projects/combine',{
       method:'POST',body:JSON.stringify({projectIds:[projectId,combineId]})});
@@ -340,7 +346,9 @@ function ProjectPanel() {
       onChange={e=>void moveConversation(item.id,e.target.value||null)}><option value="">No folder</option>
       {conversationFolders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}
   </div>;
-  return <div className="panel pad"><div className="inline"><input aria-label="Folder path" placeholder="Directory path" value={path} onChange={e=>setPath(e.target.value)}/><button onClick={register}>Add</button></div>
+  return <div className="panel pad"><div className="inline"><input aria-label="Folder path" placeholder="Directory path" value={path} onChange={e=>setPath(e.target.value)}/>
+    <button aria-label="Choose folder" disabled={picking} onClick={()=>void pickDirectory()}>{picking?'Choosing…':'Browse…'}</button>
+    <button disabled={!path.trim()||picking} onClick={register}>Add</button></div>
     <div className="section-label">Projects</div>
     {projects.filter(project=>!project.folderId).map(projectRow)}
     {projectFolders.map(folder=><div key={folder.id}><div className="section-label folder-heading">{folder.name}</div>
