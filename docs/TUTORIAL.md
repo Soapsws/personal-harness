@@ -6,7 +6,7 @@ This guide is for **using the application**, from a first mock run to reading a 
 
 ## 1. The system in one picture
 
-Think of Personal Harness as a supervisor around Codex:
+Personal Harness runs a local supervisor around Codex:
 
 ```text
 Your request + selected folder or repository
@@ -367,6 +367,130 @@ The run can still record account quota snapshots for audit and resource admissio
 ### Inspector: tests in context
 
 Inspector now lists tests and findings directly beneath the task they concern. A test row names its outcome and candidate commit when recorded. Expand it to read the saved evidence. A finding row shows whether it remains open; expand it for the review evidence. The summary counters still show total tests and open findings. There is no separate Tests tab, because a test result needs its task and candidate to be interpretable.
+
+### Exact label and control reference
+
+Use this section when a word on screen is unclear. A **selected project** supplies the directory and project settings. A **selected conversation** supplies its transcript. A **selected run** supplies Graph, Events, Inspector, Agents, Diff, and the candidate workspace in Files. These selections are related but not identical. Selecting a run does not start, resume, or apply it. Short IDs are the first eight characters of stored IDs; use the full ID in event details when distinguishing records.
+
+#### Header, panel row, and layout
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **PROJECT · name · path** | The currently selected registered project and its absolute source path. **NO PROJECT SELECTED** means choose one in Projects. This label does not identify the selected run. |
+| **● Connected / ○ Offline** | Whether the browser's event stream is connected to the local supervisor. Connected does not mean a model is running, authenticated, or within quota. |
+| **Projects / Conversation / Settings / Graph / Events / Inspector / Agents / Memory / Diff / Files** | Buttons that open, focus, or close those panels. The button's current action is also in its tooltip. A number beside Conversation counts pending approval requests. |
+| **×** on a panel tab | Closes that view. It does not stop a run or delete its records. The same symbol inside a detail card clears that card's selection. |
+| **Maximize / Restore** | Expands the focused panel group or restores its previous layout. |
+| **Compact / Grid** | Switches between a tabbed arrangement and a multi-panel arrangement. |
+| **Reset** | Restores the default layout for the current screen size. It does not reset projects, settings, runs, or data. |
+| **Dismiss** | Hides the current error banner; it does not retry the failed action. |
+
+#### Projects
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **Directory path** | Absolute filesystem path to register. You can paste or edit it. |
+| **Browse… / Choosing…** | Opens the macOS folder picker; Choosing means the picker is still open. Selection only fills Directory path. |
+| **Add** beside Directory path | Registers that directory and selects the resulting project. Registering an ordinary folder creates local Git history and a `.git` pointer there. |
+| **Projects** | All registered roots. A named organizational folder may group several project rows; it is not a disk directory. |
+| **Project row: name / path** | Click to select that project. A combined project shows its source-folder count instead of one path. The selected row controls all indented content below. |
+| **Inside selected project** | Everything below this heading—setup, conversations, folders, runs—belongs to the named project. |
+| **Project setup** | Disclosure for source combination, organizational folder, display name, and standing instructions. Opening it changes nothing. |
+| **Combine with… / Combine** | Select another registered single-root project, then create a combined project from both. It is a new project record, not a merge of the original checkouts. |
+| **New folder / Add** inside Project setup | Creates an organizational project folder in this app. It does not make a filesystem folder. |
+| **Display name / Project folder / No folder / Save project** | Set the selected project's visible name, its organizational grouping, or neither; Save project stores the typed name and instructions. The folder selector saves its change immediately. |
+| **Project instructions** | Standing guidance included in future live turns for this project. It is not the current task request. |
+| **Conversations / New** | Lists this project's chats; New creates and selects an empty one immediately. These are not Codex Desktop chats. |
+| **Conversation row: title / time** | Click to select its transcript; the time is its last update. If it has linked runs, selection can also select the latest linked run. |
+| **Delete** beside a chat | Deletes its local transcript and organization after confirmation. Its linked runs and audit records remain. An active or paused linked run blocks deletion. |
+| **Conversation folder / No folder** | Moves the selected chat into a named group in this app, or back to the ungrouped list. It does not move repository files. |
+| **Conversation folders / New folder / Add / Conversation title / Rename** | Open chat organization, create a group, or rename the selected chat. The New folder here is distinct from the project-folder field above. |
+| **Runs N** | All recorded attempts for the selected project; N is the list count. This list is under the project, not under one chat. |
+| **Run row: state / short ID / mode / task count / request** | Click to select an attempt and load its evidence. The mode is `MOCK`, `DIRECT`, `REVIEW`, `ADVERSARIAL`, or `COMPOSITION`. |
+
+#### Conversation and actions
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **USER / assistant · time · run ID** | Speaker, local timestamp, and linked run when present. **Request** marks a run request shown when the selected chat has no matching user message. |
+| **Request** | Composer text for the next action. Typing does not send it. |
+| **Attach image or text file / filename ×** | Upload a supported attachment for the next request; × removes it from that request's attachment list. It does not delete the original file. |
+| **Default model / default effort / approval summary** | Current project settings that will be sent with the next action. They are a summary, not controls; edit them in Settings. |
+| **Ask (live)** | Sends a live, read-only Codex discussion turn in this chat. Selected external tools may act on their own targets. No implementation run is created. |
+| **Plan task** | Has a read-only context agent inspect the request and directory and propose a live mode. It does not begin coding. **Working…** means a submission is in progress. |
+| **Mock demo** | Starts a model-free simulated run directly. It does not implement the request. |
+| **Proposal · Mode N · revision N** | The context agent's current plan and selected live mode. Revision increments after feedback. **Summary**, **rationale**, **steps**, **Questions**, and **Uncertainties** are parts of that proposal, not completed actions. |
+| **Challenge or revise the proposal / Revise** | Enter an objection or correction and ask the planning agent for a new revision. You can repeat this before confirming. |
+| **Confirm task and run** | Starts the exact proposed request and selected mode. It is disabled if the request has changed; create a new proposal in that case. |
+| **Interrupt discussion / Resume discussion** | Stops an active Ask turn, or answers and resumes a paused Ask. The answer field applies to that discussion pause. |
+| **Run ID · state / Answer / Resume run** | The selected implementation run, a question it asked, and a supported continuation after the answer. Recording an answer does not necessarily resume it. |
+| **Interrupt run / Cancel run** | Interrupts active implementation work or cancels an idle/paused attempt, after confirmation. Interrupt is not a promise of same-checkpoint resume. |
+| **Start Mode 4 recovery attempt** | Creates a linked new attempt when that recovery route is available. The original run remains in history. |
+| **Follow-up scope changes / Record proposed change / Draft new task from change / Remove link** | Record a later requirement without rewriting the active request; copy it into a new composer draft; or detach that draft's link. Recording alone does not start work. |
+| **Approval requests / External tool / File change / Additional access / Command** | A pending tool-access request and its category. Read the shown server, tool, arguments, path, and reason. **Allow once** grants that single request; **Decline** refuses it. |
+| **▣ file pointer** | A `[[file:...]]` or `[[candidate:...]]` link. Click to open the target in Files. Candidate pointers require the matching run workspace. |
+
+#### Settings
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **Account quota / N% left / Resets… / Refresh** | Account-wide rate-limit window and its reported reset time; Refresh asks App Server for current data. It is not the selected run's token count or cost. **Unknown** means no usable sample was returned. |
+| **Historical token totals / Lifetime tokens / Peak daily tokens** | Expand for account history reported by App Server. These are not per-project or per-run totals. |
+| **Project settings · saved for this project** | The controls below persist for the selected project. Changes affect new turns and tasks; an active turn keeps its launch snapshot. |
+| **Model / Account default** | Choose an available model, or let Codex select its account default. |
+| **Reasoning / Model default** | Choose a supported reasoning effort, or use the model default. Changing model clears an incompatible prior effort choice. |
+| **Worker approvals / Decline requests / Ask me** | Default response to supported permission requests. Ask me can show an individual request in Conversation; it does not permit direct coding-run command writes outside the candidate worktree. |
+| **App / None** | Select one callable App Server app for future Ask or worker turns, or none. A listed app is not proof that its invocation path works end to end. |
+| **External tools · saved for this project** | Opt-in isolated browser, Roblox Studio, and Mac-app MCP tools for new Ask or worker turns. Unchecked tools are not exposed to those turns. |
+| **Not installed / Check / Checking… / N tools** | Installation status and an MCP connection check. A successful check means the server exposed N tools; it does not mean a model used them or an action succeeded. |
+| **Accessibility on/missing / Screen Recording on/missing** | Permissions reported by the Mac helper during Check. Mac action reliability still depends on the particular application and task. |
+
+#### Graph, Events, Inspector, and Agents
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **Graph node / State / Mode / Scope / Dependencies / required / optional** | One work unit, its current state, selected mode, permitted focus, upstream work it waits for, and whether the parent graph requires it. Clicking a node opens its details; it does not execute it. |
+| **Candidate / Open child run → / ← Parent** | Candidate commit associated with a node; select its child run for detail or return to the parent run. |
+| **Collapse dependents / Expand dependents** | Hide or restore nodes downstream of the selected graph node. This only changes the drawing; it does not cancel work. |
+| **+ / − / fit / lock** | Graph zoom in, zoom out, fit nodes in view, and lock or unlock graph movement. |
+| **Search events / All tasks / Sources · N seen / Types · N seen** | Filter loaded events by payload text, task, source, or exact type. N counts distinct values observed in the loaded selected-run events, not all types the program can ever emit. |
+| **Older / N shown** | Load an earlier project-event page; N is the number of rows after current filters. Older is bounded and can become disabled at the end or after the browser load cap. |
+| **Event row: number / time / type / source** | Sequence within the project, timestamp, event name, and emitter. Click for the stored fields. Same-time events can still have different sequence numbers. |
+| **Recorded fields · JSON** | Exact structured event payload. Read it for reason codes, state changes, commits, and evidence IDs; an absent field is not an implicit pass or zero. |
+| **Inspector: State / Protocol / Tasks / Agents / Tests / Findings** | Selected run's state and mode; final tasks over all tasks; invocation count; recorded test count; open finding count. Mock's `0` tests means none ran. |
+| **N events / N waiting / Latest** | Loaded events for this run, pending human requests, and newest loaded event type. Latest is not automatically the run's final verdict. |
+| **Tasks and checks / Test / Finding / Commit** | Work units and their recorded checks, review findings, and candidate commit IDs. Expand Test or Finding to see saved evidence. |
+| **Recent agents / Task checkpoints / Thread handoffs / Recent task events** | Last role calls; saved task milestones; backend-thread transitions; and recent records for a selected invocation's task. Empty subsections mean no such record was returned. |
+| **Adversarial energy · debug / signed delta / Policy / JSON** | Mode 3's internal concern ledger, policy version, and supporting record. It is not electricity, quota, run cost, or a quality score. A verified repair can reduce outstanding concern. |
+| **Agents: role / status / Task / Session / time** | One role invocation, its outcome, linked work unit, reported backend thread ID, and start time. A dash for Session means no ID was recorded. Click a row to focus its evidence in Inspector. |
+
+#### Memory, Diff, and Files
+
+| Label | Literal meaning or action |
+| --- | --- |
+| **Search memory** | Narrows the selected project's returned memory entries. It does not search every byte of every old artifact. |
+| **artifacts / experience / playbook / maintenance** | Stored content versions; past-task summaries; reusable strategies; and cleanup/summary batch records. These are local harness records, not four agent conversations. |
+| **vN / status / kind / origin / visibility / N uses** | Artifact version, lifecycle state, category, source, permitted audience, and recorded use count. They do not prove the latest run received that artifact. |
+| **versions / Dependencies / vN content / SHA-256** | Earlier artifact revisions, linked records, selected revision text, and its content hash. **Content truncated** means the view did not show the whole stored text. |
+| **Diff: Commit / textual diff** | Candidate commit ID and recorded patch. **No candidate diff** means no diff is available for the selected run, commonly for Mock. **Diff truncated** means inspect the candidate through another route before relying on the preview. |
+| **Apply to project checkout / HEAD → candidate** | Preview of the original checkout's expected current commit and proposed candidate. **Apply candidate** asks for confirmation, then updates the original checkout if its safety checks still pass. This does not push to GitHub. |
+| **Directory / Project / Selected run workspace** | Files source: original registered root or the selected run's isolated candidate workspace. Switching this control does not apply candidate code. |
+| **Up / Refresh / Copy root path / Filter files** | Move to parent folder, reload the current listing, copy the source root's absolute path, or filter names in the current listing. |
+| **▸ folder / filename / N B** | Enter a subfolder, select a file for preview, or read its size in bytes. |
+| **Open / Download / Copy path / Close** | Open file in a browser tab, save a copy, copy its absolute path, or close its preview. Open and Download do not modify the repository. |
+| **File unavailable / Too large for inline preview / No inline preview** | The selected path is absent from the current listing, exceeds the preview limit, or has an unsupported preview type. Open or Download may still work subject to the file-serving limit. |
+
+#### Empty states and status words
+
+| Text | What it does and does not establish |
+| --- | --- |
+| **Select a project** | No project is selected. Choose one in Projects before using project-scoped controls. |
+| **Select a run / No run selected** | No run is selected for this panel. Pick a row under Runs; merely selecting a conversation may not select the run you intended. |
+| **No agents recorded / No checkpoints / No handoffs / No recent events** | No matching record was returned for the selected run or role. It does not imply a hidden action took place. |
+| **No matching artifacts / experience summaries / playbook entries / maintenance batches** | The current project's bounded Memory result has no entry in that category, or the search excludes it. |
+| **No candidate diff / No accepted candidate** | Diff or Apply has no candidate available for this run. A successful Mock run normally has none. |
+| **CREATED / ROUTING / READY / RUNNING / VERIFYING / AWAITING_USER / SATISFIED / FAILED / INTERRUPTED / CANCELLED** | Run and task states. Use the state table in Section 5 for the exact next action. `SATISFIED` means the selected mode's gate passed, not that every possible test passed. |
+| **pending / answered / completed / open** | Status of a question, role invocation, or finding according to the adjacent label. `open` on a finding means its issue is unresolved; `completed` on an agent means that invocation ended, not necessarily that its run succeeded. |
 
 ## 12. What is still unproven
 
