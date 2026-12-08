@@ -32,7 +32,7 @@ export type ApiInspection = {
   handoffs:Array<{id:string;taskId:string;role:string;fromSessionId:string|null;toSessionId:string|null;
     status:string;trigger:string;createdAt:string;activatedAt:string|null}>;
   findings:Array<{id:string;taskId:string;status:string;evidenceJson:string}>;
-  tests:Array<{id:string;taskId:string;outcome:string;evidenceJson:string}>;
+  tests:Array<{id:string;taskId:string;candidateCommit:string|null;outcome:string;evidenceJson:string}>;
   energy:Array<{id:string;taskId:string;delta:number;policyVersion:string;evidenceJson:string}>;
   resources:Array<{at:string;sampleJson:string}>;
   humanRequests:Array<{id:string;taskId:string;status:string;question:string;answer:string|null}>;

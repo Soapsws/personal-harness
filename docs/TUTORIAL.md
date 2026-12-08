@@ -60,7 +60,7 @@ Desktop's local projects can attach multiple folders, set a primary folder, and 
 | **Conversation** | A group of requests and discussion messages for a project. | Conversations list and Conversation panel |
 | **Run** | One attempt to carry out a request. It has a state, mode, events, and possibly a candidate. | Runs list, Graph, Inspector |
 | **Task** | A unit of work inside a run. Mode 4 can create several dependent tasks and child runs. | Graph, Inspector, Events |
-| **Candidate** | A Git commit produced in an isolated worktree. It is separate from your original checkout until you apply it. | Inspector, Graph, Diff, Controls |
+| **Candidate** | A Git commit produced in an isolated worktree. It is separate from your original checkout until you apply it. | Inspector, Graph, Diff |
 
 An **agent** in the interface is a recorded Codex role invocation, such as a worker or reviewer. An **event** is a timestamped fact the supervisor recorded. **Evidence** means tests, reviews, findings, checkpoints, and other records used to support a decision. None of these terms implies that a mock run wrote code.
 
@@ -126,14 +126,14 @@ Open **Runtime** from the panel row. These choices are saved for the selected pr
 | --- | --- |
 | **Model** | Selects one model returned by the signed-in Codex App Server. **Account default** leaves model choice to Codex. |
 | **Reasoning** | Selects an effort supported by that model. **Model default** leaves effort to Codex. Changing model clears the effort selector. |
-| **Approvals** | **Decline requests** declines tool permission requests. **Ask me** can show supported file or permission requests under Pending approvals; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Coding-run `commandExecution` escalation requests are automatically declined before reaching this panel. Read-only roles cannot receive an accepted file or command permission through this control. Selected external tools can still request their own per-action MCP approval in Ask or worker turns. |
+| **Approvals** | **Decline requests** declines tool permission requests. **Ask me** can show supported file or permission requests in Conversation; **Allow once** or **Decline** resolves each request. A pending request times out after two minutes and is declined. Coding-run `commandExecution` escalation requests are automatically declined before reaching Conversation. Read-only roles cannot receive an accepted file or command permission through this control. Selected external tools can still request their own per-action MCP approval in Ask or worker turns. |
 | **App** | Selects one installed app that App Server reports as callable. **None** adds no app mention. The app mention is offered to Ask and implementation workers, not independent reviewers or the blind tester. Some app workflows request interactive input or MCP elicitation that this client does not yet handle. Tool invocation has not been tested in a live turn. |
 | **External tools** | Opts the next Ask or implementation worker into an isolated browser, Roblox Studio, or Mac app MCP server. **Check** tests the MCP handshake without a model turn or GUI action. Routing, review, and blind-test roles receive no selected tools. |
 | **Account** | Shows account-wide quota as **percent left**, plus lifetime and peak daily token counts returned by App Server. These are not precise costs for the selected run. **Unknown** means no usable value was returned. **Refresh** reads the catalog again without making a model turn. |
 
 The composer shows a compact summary of these settings. A request records its chosen model, effort, approval policy, app, attachment IDs, and a snapshot of project instructions. Resuming a supported paused request restores those settings. The blind tester in Mode 3 remains separately isolated and does not receive the app selection, attachments, or project instructions. The project defaults are stored by the local supervisor, so another browser window using the same supervisor reads the same defaults; a window already open may need a refresh to pick up a change made elsewhere.
 
-**Ask me** is an approval response mode for supported implementation-worker requests. Reviewers and the blind tester remain read-only. The server now declines coding-run command execution escalations before they become pending approvals. Other permission or file-change request types can still appear; inspect their target, scope, and reason before allowing them. Their effect outside the candidate worktree has not been fully probed in a fresh live run, and Apply cannot undo an external effect. Pending approvals are marked by a count next to Runtime in the panel row and recorded in Events after resolution.
+**Ask me** is an approval response mode for supported implementation-worker requests. Reviewers and the blind tester remain read-only. The server now declines coding-run command execution escalations before they become pending approvals. Other permission or file-change request types can still appear; inspect their target, scope, and reason before allowing them. Their effect outside the candidate worktree has not been fully probed in a fresh live run, and Apply cannot undo an external effect. Pending approvals are marked by a count next to Conversation in the panel row and recorded in Events after resolution.
 
 ### External tool choices
 
@@ -145,7 +145,7 @@ In **Runtime**, select only the tools needed for the next request. The choices a
 | **Roblox Studio** | Uses the Studio MCP executable already installed with Roblox Studio. In Studio, enable its MCP server. | The server connected and listed its tools; a model-driven read-only turn listed three open Studio instances. | A model-driven Studio edit and verification. |
 | **Mac apps** | Pinned Open Computer Use MCP helper, installed as a separate app in `~/Applications`. macOS Accessibility and Screen Recording consent are needed for real control. | The server connected and listed its tools; the standalone helper reported both permissions true, observed Finder, and sent a reversible Calculator key. A model-driven Personal Harness turn also used Mac tool calls on a disposable target. | Reliability across more applications and longer sessions. |
 
-The **Check** result is a connection check, not permission approval or proof that an action succeeded. For Mac apps, Check also reports the helper's current Accessibility and Screen Recording status. Selecting a tool makes its actions available to that Ask or worker turn. App Server may request approval for a specific MCP action under **Pending approvals**, where the server, tool, and arguments are shown. Some read-only tools do not prompt. An external app or browser action may change data outside the Git worktree even if the Codex file sandbox is read-only; Git candidate review and apply cannot undo it. Use a disposable target for an initial action.
+The **Check** result is a connection check, not permission approval or proof that an action succeeded. For Mac apps, Check also reports the helper's current Accessibility and Screen Recording status. Selecting a tool makes its actions available to that Ask or worker turn. App Server may request approval for a specific MCP action in **Conversation**, where the server, tool, and arguments are shown. Some read-only tools do not prompt. An external app or browser action may change data outside the Git worktree even if the Codex file sandbox is read-only; Git candidate review and apply cannot undo it. Use a disposable target for an initial action.
 
 If macOS says **ChatGPT was prevented from modifying apps**, leave **App Management** unchanged. That setting governs app installation or modification by ChatGPT, not whether the Mac tool can observe and operate apps. Actual Mac control uses **Accessibility** and **Screen Recording** permissions for the separate **Open Computer Use.app** in `~/Applications`. The helper retains its vendor Developer ID signature. The earlier nested copy caused macOS to attribute Screen Recording to Personal Harness even when the helper's switch appeared enabled; the standalone installation fixed that attribution. The helper has since reported both permissions true and completed a reversible Calculator input. Grant access to **Open Computer Use**, not ChatGPT or Personal Harness, only when you intend to use Mac control.
 
@@ -202,9 +202,9 @@ The **Runs** list tells you whether an *attempt* is active, paused, or finished.
 | `CREATED`, `ROUTING`, `READY` | The run or task exists and is preparing work. | Wait or inspect Events. |
 | `RUNNING` | A role or task is active. | Watch Events; leave the browser open or return later. |
 | `VERIFYING` | The supervisor is checking the result. | Wait for the final state. |
-| `AWAITING_USER` | Work paused for a recorded question or resource decision. | Read Controls and answer the actual question. |
+| `AWAITING_USER` | Work paused for a recorded question or resource decision. | Read the question in Conversation and answer it. |
 | `SATISFIED` | This mode's required gates passed. | Review Diff and evidence before applying any code. |
-| `FAILED` | The run did not meet its gate or encountered an error. | Inspect Events, Inspector, Tests, and Controls. |
+| `FAILED` | The run did not meet its gate or encountered an error. | Inspect Events, task checks in Inspector, and the run actions in Conversation. |
 | `INTERRUPTED` | Active work was stopped. | Inspect the retained evidence; supported recovery varies by phase. |
 | `CANCELLED` | An idle or paused run was cancelled. | Start a new run if needed. |
 
@@ -217,7 +217,7 @@ The **Runs** list tells you whether an *attempt* is active, paused, or finished.
 | **Events** | “What happened, in what order?” Search type, source, and payload; filter by task/source/type; click a row for details. **Older** loads earlier pages. | Search and filters cover the records currently loaded in the browser. |
 | **Inspector** | “What is the selected run's current summary and recorded evidence?” It shows state, mode, counts, latest event, tasks, and selected-agent details. | Counts reflect recorded data; zero does not mean a hidden test passed. |
 | **Agents** | “Which roles ran, when, and with what status?” Selecting a row sends its details to Inspector. | It does not expose a complete public Codex transcript. |
-| **Tests** | “Which test outcomes and review findings were recorded?” | The panel shows evidence from the selected run, not every test in the repository. |
+| **Inspector → Tasks and checks** | “Which test outcomes and review findings were recorded?” | Each result is grouped under its task for the selected run, not every test in the repository. |
 | **Resources** | “What quota and Mode 3 energy information was reported?” | `unknown` means no usable sample; it is not zero usage. |
 | **Diff** | “What patch belongs to the candidate commit?” | Mock and failed runs may have no candidate diff. Very large diffs can be truncated. |
 
@@ -227,7 +227,7 @@ Events are particularly useful when the screen appears to stop: find the latest 
 
 These are **reading examples**, not live exercises:
 
-- **Mode 2 repair:** a reviewer rejects candidate A with an open finding. The worker changes the code and creates candidate B. A later reviewer approval must refer to B and resolve the finding before the run can satisfy its gate. In Events, look for the candidate and review sequence; in Tests and Inspector, check the finding and the final candidate. Approval of A would not validate B.
+- **Mode 2 repair:** a reviewer rejects candidate A with an open finding. The worker changes the code and creates candidate B. A later reviewer approval must refer to B and resolve the finding before the run can satisfy its gate. In Events, look for the candidate and review sequence; in Inspector, check the finding and the final candidate. Approval of A would not validate B.
 - **Mode 3 defect:** a blind test exposes a defect on a candidate. An independent code-aware reviewer confirms it, so the energy ledger records a reward for the distinct defect. After a repair, a linked regression test passes and the reviewer verifies resolution; the outstanding energy contribution falls, while the original discovery event remains in history. A mere claim of repair is insufficient. Read the test result, review, and energy events together.
 - **Mode 4 composition:** several child nodes can be ready at once; a dependent node waits for their accepted outputs. The integration node checks the combined result. Click each node to read its scope and dependencies, then **Open child run →** for that child's own evidence. The parent is satisfied only after its required graph, including integration, passes. A failed original attempt remains recorded even if a later recovery attempt succeeds.
 
@@ -244,15 +244,19 @@ These are **reading examples**, not live exercises:
 
 Search narrows the selected project's memory view. Empty tabs are normal; the app does not fabricate experience or playbook entries. Several learning and retrieval features are optional and **off by default**. Seeing a record in Memory does not mean it was supplied to the latest worker. The blind tester's memory access is separately restricted to material allowed for its sealed baseline.
 
+The current Memory panel is a **bounded window**, not a complete archive browser: each category returns at most 50 latest matches, and artifact content is fetched only when you open a version. Search matches artifact titles/summaries and selected summary fields, not every byte of stored content. This keeps the screen feasible as records grow, but an old item can be hard to find. Before relying on a large long-lived project, add indexed search, pagination, and counts so the window is explicit. Storage growth and the usefulness of retrieval need separate measurements; a compact screen alone does not prove memory remains small or relevant.
+
 ## 7. Handle pauses, changes, and recovery
 
-Open **Controls** with the relevant run selected. The panel only offers actions valid for that run's current state.
+Select the run in Projects. Its actions and questions appear in **Conversation**, beside the request and transcript. Only actions valid for its current state appear.
 
 1. **Pending question:** read the full question and enter an answer. Click **Answer**. If **Resume run** appears, click it to continue from a supported safe checkpoint. Answering a question does not always restart work by itself.
 2. **Mode 4 recovery:** **Start Mode 4 recovery attempt** may appear after a failed or interrupted Mode 4 run, or after an answered pause. It creates a **new linked attempt**; it does not erase the old run. Recovery is limited to supported graph states and accepted child reuse. A button's presence does not promise that all recovery preconditions will pass.
-3. **Active run:** **Interrupt active run** asks for confirmation, requests a stop, and retains the isolated worktree and record for inspection. It is a stop action, not an undo action.
-4. **Idle or paused run:** **Cancel paused run** asks for confirmation. It does not cancel an active role invocation.
-5. **Change the request:** enter the new requirement under **Scope changes**, then click **Record proposed change**. The existing run keeps its original request. After the source run finishes, **Draft new task from change** copies a linked follow-up into Conversation; inspect and launch it yourself. **Remove link** detaches that draft from the recorded change.
+3. **Active run:** **Interrupt run** asks for confirmation, requests a stop, and retains the isolated worktree and record for inspection. This is not a general pause-and-resume control: some interrupted work cannot resume from the same checkpoint.
+4. **Idle or paused run:** **Cancel run** asks for confirmation. It does not cancel an active role invocation.
+5. **Change the request:** expand **Follow-up scope changes**, enter the new requirement, then click **Record proposed change**. The existing run keeps its original request. After the source run finishes, **Draft new task from change** copies a linked follow-up into the composer; inspect and launch it yourself. **Remove link** detaches that draft from the recorded change.
+
+External tool and permission approval requests also appear in Conversation. Read the exact tool, target, and reason before choosing **Allow once** or **Decline**. Runtime configures defaults; it no longer holds the approval queue.
 
 Some interruption and pause points cannot be resumed automatically. When that happens, use the saved run record to understand what completed, then start a new attempt or reconcile the isolated worktree. The app does not silently replay uncertain external work.
 
@@ -261,10 +265,10 @@ Some interruption and pause points cannot be resumed automatically. When that ha
 Live coding work stays in a harness-owned Git worktree. A candidate commit does **not** modify your original checkout. Follow this sequence when a run reports `SATISFIED`:
 
 1. In **Inspector**, confirm the selected run ID, state, protocol, task outcomes, and any open findings.
-2. In **Tests** and **Events**, read the checks that actually ran. A reviewer approval is evidence, not a replacement for your judgment.
+2. In **Inspector → Tasks and checks** and **Events**, read the checks that actually ran. A reviewer approval is evidence, not a replacement for your judgment.
 3. In **Diff**, read the candidate patch. If it is missing, do not infer what changed from the task title.
-4. In **Controls**, read **Apply accepted candidate**. If the panel says the apply is blocked, resolve the stated condition first. Common conditions are a dirty original checkout, a moved original `HEAD`, or an unavailable candidate commit.
-5. When **Review and apply** is available, click it and read the confirmation, including the expected before/after commits and file summary. Confirm only if the patch is the one you want.
+4. In **Diff**, read **Apply to project checkout**. If it says Apply is blocked, resolve the stated condition first. Common conditions are a dirty original checkout, a moved original `HEAD`, or an unavailable candidate commit.
+5. When **Apply candidate** is available in Diff, click it and read the confirmation, including the expected before/after commits and file summary. Confirm only if the patch is the one you want.
 
 For one repository, Apply uses a Git **fast-forward** with expected commit checks. For a combined project, it checks each source HEAD and clean state, prepares source commits, then fast-forwards each source and the combined project. Those source updates are sequential, not one atomic Git operation. A disposable injected failure at the second source merge verified rollback of the first source and a successful retry. If rollback itself fails, the app records `candidate.apply_partial_failure` for manual recovery; that branch remains untested. A source that changed after the preview blocks Apply. Apply does not push to GitHub. Mock runs have no candidate to apply.
 
@@ -278,10 +282,10 @@ For one repository, Apply uses a Git **fast-forward** with expected commit check
 | **Plan task** is disabled | No project is selected, the request is blank, or a submission is in progress. | Check Projects and the Request field. |
 | **Confirm task and run** is unavailable | The request changed, the proposal was already used, or another submission is in progress. | Revise or create a proposal for the current task and settings. |
 | A coding run fails before editing | The repository may be dirty, authentication may be unavailable, or a required boundary may have failed. | Read the error banner and latest Events. |
-| `AWAITING_USER` | The supervisor recorded a question or resource pause. | Open Controls; answer, then use an offered resume/recovery action. |
+| `AWAITING_USER` | The supervisor recorded a question or resource pause. | Open Conversation; answer, then use an offered resume/recovery action. |
 | Resources says `unknown` | No usable quota or energy sample was recorded. | Do not treat it as zero; inspect Events for resource reporting. |
-| Tests shows `0` | No test evidence was recorded for this run. | Check the selected mode; Mock and Mode 1 do not require Mode 3's test workflow. |
-| Apply is unavailable | No accepted candidate, or an apply precondition is unmet. | Read the exact reason in Controls; inspect Diff and Git state. |
+| Inspector shows `0` tests | No test evidence was recorded for this run. | Check the selected mode; Mock and Mode 1 do not require Mode 3's test workflow. |
+| Apply is unavailable | No accepted candidate, or an apply precondition is unmet. | Read the exact reason in Diff and inspect Git state. |
 | The browser was closed during work | The supervisor continued locally. | Reopen with **Open Terminal**; select the run. |
 
 If the native app itself cannot start the service, its window reports the process exit information. The service keeps run history locally across restarts, but an unfinished in-memory turn can be interrupted and may require recovery.
@@ -295,7 +299,7 @@ Work through these in order with **Mock** runs:
 3. **Filter evidence:** use Events search, source, and type filters. Click a row and identify its sequence number, timestamp, source, run ID, task ID, and payload. Clear the filters before leaving.
 4. **Inspect a role:** select the mock worker in Agents and find its task and status in Inspector. Distinguish that agent invocation from the run and task records.
 5. **Rearrange safely:** move and maximize panels, switch Compact/Grid, refresh the browser, and then Reset. Notice that layout and run selection persist independently of the underlying run.
-6. **Draft a follow-up:** on a completed mock run, record a proposed scope change in Controls and draft a linked new task. Read the draft in Conversation. Use **Mock demo** if you choose to simulate it.
+6. **Draft a follow-up:** on a completed mock run, record a proposed scope change in Conversation and draft a linked new task. Read the draft there. Use **Mock demo** if you choose to simulate it.
 
 After these exercises, you should be able to answer: **Which project am I in? Which run is selected? What mode did it use? What happened? What evidence supports the result? Is there a candidate? What action, if any, is waiting for me?**
 
@@ -334,9 +338,13 @@ The status is the invocation outcome, not necessarily the whole run outcome. **T
 
 **Resources** is scoped to the selected run. **Quota** says when a usable account sample was reported. Each window has its own percent left and reset time, when supplied. The chart needs at least two samples for one window, and it plots percent left over time. `unknown` means the source did not report a usable value. **Energy Δ** is a Mode 3 concern ledger, not physical energy, model tokens, or task quality. A new confirmed defect can add to it; a verified resolution subtracts from the current outstanding concern. **Energy events** show each task ID, signed change, and policy version. A Mock or simple Mode 1 run can have no energy events at all.
 
-### Controls: actions on the selected run
+### Conversation: actions on the selected run
 
-Controls is the action panel for a run; it does not configure the model. **Answer** records a response to a pending question. **Resume run** continues only from supported safe pauses. **Interrupt active run** requests a stop; **Cancel paused run** cancels an inactive attempt. **Start Mode 4 recovery attempt** makes a new linked attempt after a supported failure or pause. **Record proposed change** preserves a new requirement without rewriting the original request; **Draft new task from change** copies a linked follow-up into Conversation. **Review and apply** moves an accepted candidate into the original directory after a checked preview and your confirmation. The controls displayed depend on the selected run's state. None of these actions pushes to GitHub.
+**Conversation** holds the selected run's questions, approvals, interrupt/cancel/resume actions, and linked follow-up drafts. **Answer** records a response to a pending question. **Resume run** continues only from supported safe pauses. **Interrupt run** requests a stop; **Cancel run** cancels an inactive attempt. **Start Mode 4 recovery attempt** makes a new linked attempt after a supported failure or pause. **Record proposed change** preserves a new requirement without rewriting the original request; **Draft new task from change** copies a linked follow-up into the composer. **Diff** holds the separate **Apply candidate** action that changes the original checkout after a checked preview and your confirmation. None of these actions pushes to GitHub.
+
+### Inspector: tests in context
+
+Inspector now lists tests and findings directly beneath the task they concern. A test row names its outcome and candidate commit when recorded. Expand it to read the saved evidence. A finding row shows whether it remains open; expand it for the review evidence. The summary counters still show total tests and open findings. There is no separate Tests tab, because a test result needs its task and candidate to be interpretable.
 
 ## 12. What is still unproven
 

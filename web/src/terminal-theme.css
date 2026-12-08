@@ -152,6 +152,21 @@ code, time { font-size: 10.5px; }
   color: var(--ink); font: 10.5px/1.4 var(--font-data); }
 .approval-row button { border-color: #67593d; }
 .chat-pause { padding: 7px; color: var(--warning); background: transparent; border: 1px solid #746a56; border-radius: 0; }
+.run-actions { padding: 9px 2px; border-bottom: 1px solid var(--line); }
+.run-actions > button { margin: 4px 6px 4px 0; }
+.run-actions .chat-pause { margin: 7px 0; }
+.run-scope { margin-top: 8px; color: var(--muted); }
+.run-scope summary { cursor: pointer; }
+.run-scope textarea { margin-top: 6px; }
+.task-evidence { border-bottom: 1px solid var(--line-soft); }
+.task-evidence > .detail { border-bottom: 0; }
+.task-checks { margin: 0 0 7px 18px; color: var(--muted); }
+.task-checks details { padding: 3px 0; }
+.task-checks summary { cursor: pointer; }
+.task-checks pre { max-height: 180px; overflow: auto; white-space: pre-wrap; }
+.apply-review { display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.apply-review span { color: var(--label); }
 
 .graph-node, .react-flow__node-default.graph-node {
   color: var(--ink); background: #080808; border: 1px solid #77736b;

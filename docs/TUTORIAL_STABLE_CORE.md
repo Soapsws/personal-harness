@@ -40,7 +40,7 @@ This request → event → task → agent → result reading sequence remains us
 
 ### 3. Selection and layout
 
-Graph, Inspector, Agents, Resources, Tests, and Diff describe the **selected project and run**. An empty panel can simply mean no run is selected. Selecting a conversation selects its latest linked run when one exists; selecting an individual run sets the evidence context. Clicking an event reveals that event but does not change which run is selected.
+Graph, Inspector, Agents, Resources, and Diff describe the **selected project and run**. An empty panel can simply mean no run is selected. Selecting a conversation selects its latest linked run when one exists; selecting an individual run sets the evidence context. Clicking an event reveals that event but does not change which run is selected.
 
 The panel row opens, focuses, or closes panels. Closing a panel does **not** cancel a run. Panel tabs and dividers can be rearranged; the layout is stored on the device. **Maximize/Restore**, **Compact/Grid**, and **Reset** change the view, not the run record. The exact panel arrangement and labels may evolve; use the meanings above.
 
@@ -80,7 +80,7 @@ Run and task state names to recognize are `CREATED`, `ROUTING`, `READY`, `RUNNIN
 | **Inspector** | What is the selected run's summary and recorded evidence? | Zero counts mean no corresponding record, not a hidden success. |
 | **Graph** | Which tasks and dependencies belong to this run? | A node may open a linked child run; hiding dependents changes the view only. |
 | **Agents** | Which role invocations ran and with what status? | It is not a complete Codex transcript. |
-| **Tests** | Which test outcomes and review findings were recorded? | It is scoped to the selected run. |
+| **Inspector → Tasks and checks** | Which test outcomes and review findings were recorded? | Each result sits beneath its task; tests show candidate commits when recorded. |
 | **Resources** | What quota and Mode 3 energy changes were reported? | `unknown` means no usable sample. Energy is a ledger, not a universal quality score. |
 | **Memory** | Which project-scoped artifacts, experience, playbooks, and maintenance records exist? | A stored record was not necessarily supplied to the current worker. |
 | **Diff** | What patch belongs to the candidate commit? | Mock or failed runs may have none; very large diffs can be truncated. |
@@ -89,9 +89,9 @@ For a Mode 2 repair, verify that approval refers to the **final candidate**. For
 
 ### 7. Pauses, recovery, and applying code
 
-**Controls** shows actions valid for the selected run. Answer a recorded question, then use **Resume run** when offered. A Mode 4 recovery button starts a **new linked attempt** and keeps the failed or interrupted original. **Interrupt active run** requests a stop and retains evidence; **Cancel paused run** applies to idle or paused work. A proposed scope change records a follow-up; it does not rewrite the original request. Some pause points cannot safely resume automatically.
+**Conversation** shows actions valid for the selected run. Answer a recorded question, then use **Resume run** when offered. A Mode 4 recovery button starts a **new linked attempt** and keeps the failed or interrupted original. **Interrupt run** requests a stop and retains evidence; **Cancel run** applies to idle or paused work. A proposed scope change records a follow-up; it does not rewrite the original request. Some pause points cannot safely resume automatically.
 
-For a live `SATISFIED` run, inspect **Inspector**, **Tests**, **Events**, and **Diff** before applying. A candidate remains in its worktree until **Review and apply** succeeds. The confirmation should identify the expected before/after commits and files. Apply uses a checked Git fast-forward; dirty or moved source state can block it. Apply does **not** push to GitHub. Mock has no candidate to apply. A user-approved external action may have effects outside the worktree that Git apply cannot undo; inspect the action before allowing it.
+For a live `SATISFIED` run, inspect **Inspector** task checks, **Events**, and **Diff** before applying. A candidate remains in its worktree until **Apply candidate** in Diff succeeds. The confirmation should identify the expected before/after commits and files. Apply uses a checked Git fast-forward; dirty or moved source state can block it. Apply does **not** push to GitHub. Mock has no candidate to apply. A user-approved external action may have effects outside the worktree that Git apply cannot undo; inspect the action before allowing it.
 
 ### 8. Troubleshooting rules that remain useful
 
@@ -99,7 +99,7 @@ For a live `SATISFIED` run, inspect **Inspector**, **Tests**, **Events**, and **
 - **Offline** means the browser lost that link; reopen the screen or restart the launcher if needed.
 - A disabled **Plan task** may mean no project, an empty request, or a pending submission. A live run also requires an unconsumed proposal for the current request.
 - An empty Graph/Inspector/Agents view may mean no run is selected or that the selected run has no records of that kind.
-- `AWAITING_USER` means a recorded question or resource pause; inspect Controls.
+- `AWAITING_USER` means a recorded question or resource pause; inspect Conversation.
 - `unknown` resource data and `0` recorded tests are literal evidence limits, not success claims.
 - An unavailable apply action requires reading its stated precondition and checking the candidate and Git state.
 - Closing the browser during work does not end the local supervisor; an interrupted in-memory turn after service shutdown may need recovery.
@@ -147,7 +147,7 @@ The current **Projects** organization controls can create project folders, set a
 | **Model** | A model reported by the signed-in Codex App Server, or **Account default**. | Available models can change; confirm the next request's summary. |
 | **Reasoning** | An effort supported by the selected model, or **Model default**. Changing model clears an incompatible effort choice. | Do not infer effort from the name of a previous run; read its launch snapshot. |
 | **Approvals: Decline requests** | Automatically declines eligible worker command/file/additional-permission requests. | A declined action can prevent task completion; read the resulting event and state. |
-| **Approvals: Ask me** | Shows eligible implementation-worker requests under Pending approvals. **Allow once** or **Decline** resolves the specific request. A pending request times out after two minutes and is declined. | Inspect command, working directory, requested access, and stated reason. Read-only roles cannot receive an accepted permission through this control. |
+| **Approvals: Ask me** | Shows eligible implementation-worker requests in Conversation. **Allow once** or **Decline** resolves the specific request. A pending request times out after two minutes and is declined. | Inspect command, working directory, requested access, and stated reason. Read-only roles cannot receive an accepted permission through this control. |
 | **App** | Offers a selected installed callable-app mention to Ask and implementation workers. **None** adds no mention. | Inventory and mention delivery have been checked; model-driven app use has not been established. Reviewers and blind tester do not receive the selection. |
 | **Account / Refresh** | Reads model/app catalog and available account quota or usage samples without a model turn. | Usage is not exact per-run cost; `unknown` is missing data. |
 
@@ -172,22 +172,23 @@ Runtime choices are recorded when a request launches. A supported resume uses th
 | **Agents** | Find role invocations and their recorded status/session. | Selecting an agent changes Inspector detail, not the global run. |
 | **Resources** | Read quota samples, trends, and Mode 3 energy events. | A trend requires comparable samples; `unknown` is missing telemetry. |
 | **Memory** | Inspect artifacts, experience, playbook, and maintenance records. | Search is project-scoped; version selection reads stored artifact text. |
-| **Tests** | Inspect recorded test outcomes and reviewer findings. | Check candidate identity and whether a finding remains open. |
+| **Inspector → Tasks and checks** | Inspect test outcomes and findings beneath their tasks. | Check candidate identity and whether a finding remains open. |
 | **Diff** | Review a bounded patch from the candidate commit. | No candidate means there may be no diff; truncation means inspect the underlying candidate before applying. |
-| **Controls** | Answer, resume, recover, interrupt, cancel, record a change, or review/apply when the selected state permits. | It should only present actions valid for that state; read confirmation and precondition text. |
+| **Conversation** | Answer, resume, recover, interrupt, cancel, or record a follow-up. | It presents actions valid for the selected run. |
+| **Diff → Apply** | Review and apply an accepted candidate to the original checkout. | Read the preview and confirmation before changing source files. |
 
-The panel row can show a count next to Runtime when an approval waits. A pending **discussion** question and a pending **run** question are different: use the question shown with the active Ask message and **Resume discussion** for the former; use **Controls** and possibly **Resume run** for the latter.
+The panel row can show a count next to Conversation when an approval waits. A pending **discussion** question and a pending **run** question are different: use the question shown with the active Ask message and **Resume discussion** for the former; use Conversation and possibly **Resume run** for the latter.
 
-### Controls by run state
+### Conversation actions by run state
 
 | Situation | Typical available action | Resulting record or limit |
 | --- | --- | --- |
-| Run is active | **Interrupt active run**, with confirmation. | Requests a stop; retains run evidence and worktree. It is not an undo. |
+| Run is active | **Interrupt run**, with confirmation. | Requests a stop; retains run evidence and worktree. It is not a general pause-and-resume action. |
 | Run is waiting on a question | **Answer**, then **Resume run** if offered. | Stores the answer. Some pause points need a new attempt rather than automatic continuation. |
 | Mode 4 failed/interrupted at a supported graph state | **Start Mode 4 recovery attempt**. | Creates a linked attempt; old attempt remains. Reuse is limited to accepted evidence that still matches. |
-| Run is idle or paused | **Cancel paused run**. | Cancels that run; active invocation cancellation uses Interrupt instead. |
+| Run is idle or paused | **Cancel run**. | Cancels that run; active invocation cancellation uses Interrupt instead. |
 | Finished run needs a changed requirement | **Record proposed change**, then **Draft new task from change**. | Keeps the old request immutable and creates a linked draft to inspect and explicitly launch. |
-| Accepted candidate is eligible | **Review and apply**. | Previews expected commits/files and requires confirmation; checked fast-forward changes the original checkout, not GitHub. |
+| Accepted candidate is eligible | **Apply candidate** in Diff. | Previews expected commits/files and requires confirmation; checked fast-forward changes the original checkout, not GitHub. |
 
 Do not use the presence of a button as a substitute for checking the run state and its confirmation. For example, a recovery control can be offered while a deeper graph precondition later blocks the attempt; an apply preview can become stale if the checkout moves.
 
@@ -215,7 +216,7 @@ The candidate worktree, the SQLite run record, and the browser view are distinct
 
 ### The human decision
 
-The supervisor can decide that a mode's evidence gate is satisfied. You decide whether its candidate should enter the original repository. **Review and apply** is a checked operation with a preview and confirmation, not an automatic consequence of `SATISFIED`. The app does not push the result to a remote Git host. If you make a new request after an accepted result, it creates another attempt; it does not rewrite the earlier run.
+The supervisor can decide that a mode's evidence gate is satisfied. You decide whether its candidate should enter the original repository. **Apply candidate** in Diff is a checked operation with a preview and confirmation, not an automatic consequence of `SATISFIED`. The app does not push the result to a remote Git host. If you make a new request after an accepted result, it creates another attempt; it does not rewrite the earlier run.
 
 ## Detailed mode guide
 
@@ -239,7 +240,7 @@ A context role proposes the mode before execution and you confirm the exact task
 
 Mode 2 first creates a worker candidate. A separate reviewer invocation inspects a snapshot pinned to that candidate commit. The reviewer reports checks, findings, verified resolutions, and a verdict. A verbal approval is ineffective when a finding remains open, a check failed or is missing, or the report refers to a stale candidate. Rejection can send findings back for a bounded repair round. Repeated unchanged review evidence or retry exhaustion can pause for a human.
 
-**Read it this way:** write down the final candidate ID. In Tests, Inspector, and Events, verify that the last effective approval refers to that ID and that open findings are zero. If the worker repaired candidate A into candidate B, an approval of A cannot justify B. A finding can remain in history after resolution; distinguish its historical discovery from its current open/closed status.
+**Read it this way:** write down the final candidate ID. In Inspector and Events, verify that the last effective approval refers to that ID and that open findings are zero. If the worker repaired candidate A into candidate B, an approval of A cannot justify B. A finding can remain in history after resolution; distinguish its historical discovery from its current open/closed status.
 
 **Development evidence:** one live fixture reached `SATISFIED` after a first-candidate independent approval and left the original checkout unchanged. A reject/repair/approve sequence passed deterministic tests but was not exercised in that live fixture. A separate live attempt timed out before worker/reviewer invocation and failed safely.
 
@@ -275,7 +276,7 @@ Recovery can start a new linked attempt from supported graph states, reuse accep
 4. **Which task or child is involved?** In Graph, identify node ID, dependencies, and child link. Use the task filter in Events when available.
 5. **Which role produced the evidence?** Select its Agent record. Distinguish a worker report, reviewer verdict, blind test outcome, and supervisor state transition.
 6. **Which candidate was checked?** Compare commit IDs across worker, review, tests, and Diff. A later candidate can invalidate earlier evidence.
-7. **What remains open?** Check findings, failed/error tests, pending questions, and Controls. A zero count is a recorded zero, not proof that an unrun check passed.
+7. **What remains open?** Check findings, failed/error tests, pending questions, and Conversation. A zero count is a recorded zero, not proof that an unrun check passed.
 8. **What can I safely do next?** Wait, answer, start a linked attempt, inspect more evidence, apply the candidate, or write a new request. Each is a different action.
 
 ### How to interpret common patterns
@@ -289,7 +290,7 @@ Recovery can start a new linked attempt from supported graph states, reuse accep
 | Energy increased, then decreased | A defect may have been confirmed and later independently resolved. | Read both immutable ledger events and linked regression evidence. |
 | Parent Mode 4 still active after several children pass | A dependency or integration node may remain. | Inspect graph edges and required integration. |
 | Resources says `unknown` | The account endpoint supplied no usable value. | Avoid treating it as unlimited or zero quota. |
-| Apply blocked | Candidate, ancestry, original `HEAD`, or checkout cleanliness may not meet the gate. | Read Controls and inspect Git state before retrying. |
+| Apply blocked | Candidate, ancestry, original `HEAD`, or checkout cleanliness may not meet the gate. | Read Diff and inspect Git state before retrying. |
 
 ### Events are a ledger, not a narrative summary
 
@@ -317,7 +318,7 @@ Create a second Mock run in the same conversation. Select the first run, then th
 
 ### Exercise 3: prove what Mock did not do
 
-Inspect Tests, Diff, and the original repository after a Mock run. Expect no candidate patch and no source edit. Explain in one sentence why Mock `SATISFIED` is compatible with zero tests and an empty Diff. This is a useful calibration before reading live evidence.
+Inspect Inspector task checks, Diff, and the original repository after a Mock run. Expect no candidate patch and no source edit. Explain in one sentence why Mock `SATISFIED` is compatible with zero tests and an empty Diff. This is a useful calibration before reading live evidence.
 
 ### Exercise 4: reconstruct an event sequence
 
@@ -325,7 +326,7 @@ In Events, find run creation, task transitions, mock start/completion, and final
 
 ### Exercise 5: use a follow-up without rewriting history
 
-On a finished Mock run, record a scope change under Controls. Draft a linked new task. Inspect the draft request and origin before launching it, and use **Mock demo** if you choose to simulate it. Confirm that the original request and run remain intact and that the follow-up has its own ID. This models how to preserve provenance for real work.
+On a finished Mock run, record a scope change in Conversation. Draft a linked new task. Inspect the draft request and origin before launching it, and use **Mock demo** if you choose to simulate it. Confirm that the original request and run remain intact and that the follow-up has its own ID. This models how to preserve provenance for real work.
 
 ### Exercise 6: navigate without affecting execution
 
@@ -333,7 +334,7 @@ Close Graph, open it again, move a panel divider, maximize and restore, enter Co
 
 ### Exercise 7: inspect an existing live run, read-only
 
-If an earlier live run is already in your local history, select it without launching a new one. Identify its final candidate, role invocations, tests/checks, findings, and source link. Compare the final candidate ID in Inspector, Tests/reviews, and Diff. If an item is absent, record it as **not recorded**, not as passed. Do not apply or restart the run merely to complete this exercise.
+If an earlier live run is already in your local history, select it without launching a new one. Identify its final candidate, role invocations, tests/checks, findings, and source link. Compare the final candidate ID in Inspector task checks/reviews and Diff. If an item is absent, record it as **not recorded**, not as passed. Do not apply or restart the run merely to complete this exercise.
 
 ## Operator glossary and non-equivalences
 
@@ -375,7 +376,7 @@ The table maps back to [the full tutorial](TUTORIAL.md). “May change” means 
 | §3 actions and **Runtime** | Browser, Studio, and Mac server selection and per-tool checks are implemented. Selected MCP tool calls can request approval; other interactive connector prompts remain subject to change. App names, inventory, and model availability can change. | Command/file/additional-permission and selected MCP tool approvals do not cover every third-party interactive flow. Mac OS permission checks and GUI actuation still need validation. |
 | §3 attachments and organization | Add file-import or app-open workflows if a tool provides them; supported formats, size limits, and folder UI could change. | Access to Word/Excel through a tool does not automatically make `.docx`/`.xlsx` direct chat attachments or merge Desktop's project organization. |
 | §4 modes and role distribution | Define which roles can see which external tools and what an external side effect means for review and recovery. | Blind tester isolation must be enforced by actual process/tool access boundaries, not by a “do not use” instruction. Existing mode gates remain the conceptual model unless deliberately redesigned. |
-| §5 Graph, Events, Agents, Inspector, Tests | Show tool calls, observations, permission decisions, failures, and possibly screenshots/artifacts; add filters or counters if useful. | A tool call should be recorded as evidence. An agent row or `SATISFIED` state must not imply the external action succeeded without observation. |
+| §5 Graph, Events, Agents, Inspector | Show tool calls, observations, permission decisions, failures, and possibly screenshots/artifacts; add filters or counters if useful. | A tool call should be recorded as evidence. An agent row or `SATISFIED` state must not imply the external action succeeded without observation. |
 | §6 Resources and Memory | Tool latency, token use, and external action metadata may be added; memory rules may need new provenance and visibility labels. | Account quota is still not per-run cost; blind memory restrictions must remain enforced. |
 | §7 pauses and recovery | Add behavior for an app permission prompt, a tool timeout, or an uncertain external side effect. | A Git worktree cannot roll back a change made in another app. Resume must not blindly repeat uncertain actions. |
 | §8 review and apply | Distinguish Git candidate changes from external app changes and explain how to review each. | Git fast-forward only applies the candidate commit; it cannot serve as approval or rollback for other apps. |

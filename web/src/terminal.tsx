@@ -122,6 +122,11 @@ const loadApprovals=async()=>{
   const approvals=await request<Approval[]>('/api/approvals');
   useView.getState().set({approvals});
 };
+const decideApproval=async(id:string,decision:'accept'|'decline')=>{
+  try{await request(`/api/approvals/${encodeURIComponent(id)}`,{
+    method:'POST',body:JSON.stringify({decision})});await loadApprovals();}
+  catch(error){useView.getState().set({error:String(error)});}
+};
 let runtimeWrite=Promise.resolve();
 const loadRuntimeDefaults=async(projectId:string)=>{
   const settings=await request<RuntimeDefaults>(`/api/projects/${encodeURIComponent(projectId)}/runtime`);
@@ -239,10 +244,11 @@ function useConnection() {
       useView.getState().set({ error: String(error) });});
     return () => { closed = true; socket?.close(); if (refresh) clearTimeout(refresh); };
   }, [projectId]);
-  useEffect(() => { useView.getState().set({selectedInvocationId:null}); if (runId) {
+  useEffect(() => { useView.getState().set({selectedInvocationId:null,run:null,inspection:null,
+    diff:null,applyPreview:null}); if (runId) {
     void Promise.all([loadRun(runId),loadInspection(runId),loadDiff(runId),loadApplyPreview(runId)])
       .catch(error => {if(useView.getState().runId===runId)useView.getState().set({ error: String(error) });});
-  } else useView.getState().set({ run: null, inspection: null, diff: null, applyPreview: null }); }, [runId]);
+  } }, [runId]);
   useEffect(()=>{if(conversationId) void loadConversation(conversationId,true).catch(error=>{
     if(useView.getState().conversationId===conversationId)useView.getState().set({error:String(error)});});
     else useView.getState().set({conversation:null});},[conversationId]);
@@ -458,8 +464,10 @@ function ConversationPanel() {
       </div>)}
     {run ? <>{!conversation?.messages.some(message=>message.runId===run.id && message.role==='user') &&
       <div className="message user"><div className="section-label">Request · {time(run.createdAt)}</div>{run.originalRequest}</div>}
+      <RunActions/>
       </>
       : !conversation?.messages.length && <div className="empty">{projectId?'Enter a request.':'Select a project.'}</div>}
+    <ApprovalRequests/>
     </div><div className="composer">{plan&&!plan.confirmed&&<div className="task-proposal">
       <div className="section-label">Proposal · Mode {plan.proposal.selectedMode} · revision {plan.revision}</div>
       <div>{plan.proposal.summary}</div><small>{plan.proposal.rationale}</small>
@@ -502,11 +510,6 @@ function RuntimePanel() {
   const accountWindows=Object.entries(capabilities?.rateLimits??{})
     .filter((entry):entry is [string,{usedPercent:number;resetsAt?:string|number|null}]=>
       !!entry[1]&&typeof entry[1]==='object'&&typeof (entry[1] as any).usedPercent==='number');
-  const decide=async(id:string,decision:'accept'|'decline')=>{
-    try{await request(`/api/approvals/${encodeURIComponent(id)}`,{
-      method:'POST',body:JSON.stringify({decision})});await loadApprovals();}
-    catch(error){set({error:String(error)});}
-  };
   const checkTool=async(id:string)=>{setChecking(id);try{
     const result=await request<{status:string;toolCount:number;
       permissions?:{accessibility:boolean|null;screenRecording:boolean|null}}>(
@@ -540,20 +543,7 @@ function RuntimePanel() {
       {toolChecks[tool.id]&&<small>{toolChecks[tool.id].status} · {toolChecks[tool.id].toolCount} tools
         {toolChecks[tool.id].permissions&&` · Accessibility ${toolChecks[tool.id].permissions?.accessibility===true?'on':'missing'} · Screen Recording ${toolChecks[tool.id].permissions?.screenRecording===true?'on':'missing'}`}</small>}
     </label>)}</div>
-    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. App Server may ask approval for a selected tool action here, even when worker approvals are set to Decline requests. Some read-only tool calls do not prompt. Routing, review, and blind-test roles do not receive these tools.</p>
-    <div className="section-label">Pending approvals {approvals.length}</div>
-    {approvals.map(item=>{const meta=(item.params._meta??{}) as Record<string,unknown>;
-      return <div className="approval-row" key={item.id}>
-      <div><code>{short(item.runId)}</code> · {item.method.includes('mcpServer')?'External tool':
-        item.method.includes('fileChange')?'File change':
-        item.method.includes('permissions')?'Additional access':'Command'}</div>
-      <pre>{[item.params.serverName,meta.tool_name,
-        meta.tool_params?JSON.stringify(meta.tool_params):null,
-        item.params.message,item.params.command,item.params.cwd,item.params.grantRoot,item.params.reason,
-        item.params.permissions?JSON.stringify(item.params.permissions):null]
-        .filter(Boolean).map(String).join('\n')||'Review request'}</pre>
-      <div className="inline"><button onClick={()=>void decide(item.id,'accept')}>Allow once</button>
-        <button onClick={()=>void decide(item.id,'decline')}>Decline</button></div></div>})}
+    <p className="muted">Check verifies MCP connection only. Browser uses a separate session. Mac apps need Accessibility and Screen Recording. A selected tool action may request approval in Conversation. Some read-only calls do not prompt. Routing, review, and blind-test roles do not receive these tools.</p>
     <div className="section-label">Account</div>
     {capabilities ? <>
       {accountWindows.length?accountWindows.map(([name,window])=><QuotaGauge key={name} label={`${name} quota`}
@@ -702,9 +692,19 @@ function InspectorPanel() {
       <div className="section-label">Recent task events</div>{taskEvents.length?taskEvents.map(event=><div className="detail" key={event.id}>
         <code>#{event.sequence}</code><span>{event.type}</span><small>{time(event.at)}</small></div>):
         <small>No recent events.</small>}</div>}
-    <div className="section-label">Tasks</div>{run.tasks.map(task=><div className="detail" key={task.id}><code>{short(task.id)}</code>
-      <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
-      {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>)}
+    <div className="section-label">Tasks and checks</div>{run.tasks.map(task=>{
+      const tests=inspection?.tests.filter(item=>item.taskId===task.id)??[];
+      const findings=inspection?.findings.filter(item=>item.taskId===task.id)??[];
+      return <div className="task-evidence" key={task.id}><div className="detail"><code>{short(task.id)}</code>
+        <span className={`protocol ${modeTone(task.selectedMode)}`}>{task.phase}</span><b className={`state ${task.state.toLowerCase()}`}>{task.state}</b>
+        {task.candidateCommit && <small>Commit {short(task.candidateCommit)}</small>}</div>
+        {!!(tests.length||findings.length)&&<div className="task-checks">
+          {tests.map(item=><details key={item.id}><summary><span className="tone-blue">Test</span> · {item.outcome}
+            {item.candidateCommit?` · candidate ${short(item.candidateCommit)}`:''}</summary>
+            <pre>{item.evidenceJson}</pre></details>)}
+          {findings.map(item=><details key={item.id}><summary><span className={item.status==='open'?'tone-danger':''}>Finding</span> · {item.status}</summary>
+            <pre>{item.evidenceJson}</pre></details>)}
+        </div>}</div>})}
     {!!inspection?.invocations.length && <><div className="section-label">Recent agents</div>{inspection.invocations.slice(-3).map(item=><div className="detail" key={item.id}>
       <span className="tone-blue">{item.role}</span><small>{short(item.taskId)}</small><b className={`state ${item.status.toLowerCase()}`}>{item.status}</b></div>)}</>}
     {primary?.candidateCommit && <div className="metric"><span>Candidate</span><code>{short(primary.candidateCommit)}</code></div>}</>:
@@ -800,20 +800,8 @@ function MemoryPanel() {
   </div>;
 }
 
-function TestingPanel() {
-  const inspection=useView(v=>v.inspection);
-  return <div className="panel pad"><div className="metric"><span>Tests</span><b>{inspection?.tests.length ?? '—'}</b></div>
-    <div className="metric"><span>Open findings</span><b>{inspection?.findings.filter(item=>item.status==='open').length ?? '—'}</b></div>
-    <div className="section-label">Test results</div>{inspection?.tests.map(item=><div className="detail" key={item.id}>
-      <code>{short(item.taskId)}</code><span>{item.outcome}</span><small title={item.evidenceJson}>Evidence</small></div>)}
-    <div className="section-label">Findings</div>{inspection?.findings.map(item=><div className="detail" key={item.id}>
-      <code>{short(item.id)}</code><span>{item.status}</span><small title={item.evidenceJson}>Evidence</small></div>)}
-    {!inspection && <div className="empty">No run selected.</div>}</div>;
-}
-
-function ControlsPanel() {
+function RunActions() {
   const inspection=useView(v=>v.inspection), runId=useView(v=>v.runId), run=useView(v=>v.run), set=useView(v=>v.set);
-  const applyPreview=useView(v=>v.applyPreview);
   const [answers,setAnswers]=useState<Record<string,string>>({});
   const [amendment,setAmendment]=useState(''),[amendments,setAmendments]=useState<ScopeAmendment[]>([]);
   const [drafted,setDrafted]=useState(false);
@@ -854,42 +842,59 @@ function ControlsPanel() {
   const cancel=async()=>{if(!runId||!run||!window.confirm(`Cancel run ${short(runId)}?`))return;
     try{await request(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});
       await Promise.all([loadRun(runId),loadRuns(run.projectId)]);}catch(error){set({error:String(error)});}};
-  const apply = async () => { if(!runId || applyPreview?.status!=='ready' || !applyPreview.head || !applyPreview.candidate) return;
-    if(!window.confirm(`Fast-forward the clean primary checkout from ${short(applyPreview.head)} to ${short(applyPreview.candidate)}?\n\n${applyPreview.files ?? ''}`)) return;
-    try { await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
-      expectedHead:applyPreview.head,expectedCandidate:applyPreview.candidate,confirmation:'APPLY'})});
-      await loadApplyPreview(runId); } catch(error){set({error:String(error)});} };
-  return <div className="panel pad">
-    <details className="panel-help"><summary>What Controls does</summary><p>Controls holds actions on the selected run:
-      answer a pause, resume or interrupt work, record a follow-up requirement, and apply an accepted candidate
-      to the original directory. Actions appear only when their run state permits them.</p></details>
+  return <div className="run-actions">
+    <div className="section-label">Run {short(runId)} · {run?.state}</div>
     {canResume && <button onClick={()=>void resume()}>Resume run</button>}
     {canRetryMode4 && <button onClick={()=>void retryMode4()}>Start Mode 4 recovery attempt</button>}
-    {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt active run</button>}
-    {canCancel && <button onClick={()=>void cancel()}>Cancel paused run</button>}
-    <div className="section-label">Scope changes</div>
-    <p className="muted">Changes apply to a new task. Interrupt the current run if needed.</p>
+    {canInterrupt && <button onClick={()=>void interrupt()}>Interrupt run</button>}
+    {canCancel && <button onClick={()=>void cancel()}>Cancel run</button>}
+    {inspection?.humanRequests.map(item=><div className="chat-pause" key={item.id}>
+      <div><b className={`state ${item.status}`}>{item.status}</b> · Task {short(item.taskId)}</div><p>{item.question}</p>
+      {item.status==='pending' ? <div className="inline"><input aria-label={`Answer ${short(item.id)}`} value={answers[item.id]??''}
+        onChange={e=>setAnswers({...answers,[item.id]:e.target.value})}/><button disabled={!answers[item.id]?.trim()} onClick={()=>void answer(item.id)}>Answer</button></div>
+      : <small>Answer: {item.answer}</small>}</div>)}
+    <details className="run-scope"><summary>Follow-up scope changes</summary>
+    <p className="muted">A change becomes a new task. It does not rewrite this run.</p>
     {run && <><textarea className="wide" aria-label="Proposed scope change" placeholder="Describe the requested change"
       value={amendment} onChange={event=>setAmendment(event.target.value)} maxLength={4000}/>
       <button disabled={!amendment.trim()} onClick={()=>void recordAmendment()}>Record proposed change</button></>}
     {amendments.map(item=><div className="detail stack" key={item.id}><small>{time(item.createdAt)} · Proposed for run {short(item.runId)}</small>
       <p>{item.content}</p>{item.followUpRunIds && <small>Follow-up runs: {item.followUpRunIds.split(',').map(short).join(', ')}</small>}
       <button onClick={()=>draftFollowUp(item)}>Draft new task from change</button></div>)}
-    {drafted && <p className="muted">Draft ready in Conversation.</p>}
-    <div className="section-label">Apply accepted candidate</div>
-    {applyPreview?.status==='ready' ? <><p className="muted">Primary HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</p>
-      <button onClick={()=>void apply()}>Review and apply</button></> : <p className="muted">{applyPreview?.reason ??
-      (applyPreview?.status==='applied'?'Candidate applied.':'No accepted candidate.')}</p>}
-    {inspection?.humanRequests.length ? inspection.humanRequests.map(item=><div className="detail stack" key={item.id}>
-      <div><b className={`state ${item.status}`}>{item.status}</b> <code>{short(item.taskId)}</code></div><p>{item.question}</p>
-      {item.status==='pending' ? <div className="inline"><input aria-label={`Answer ${short(item.id)}`} value={answers[item.id]??''}
-        onChange={e=>setAnswers({...answers,[item.id]:e.target.value})}/><button disabled={!answers[item.id]?.trim()} onClick={()=>void answer(item.id)}>Answer</button></div>
-      : <small>Answer: {item.answer}</small>}</div>) : <div className="empty">No pending questions.</div>}</div>;
+    {drafted && <p className="muted">Draft ready below.</p>}</details></div>;
+}
+
+function ApprovalRequests(){
+  const approvals=useView(v=>v.approvals);
+  if(!approvals.length)return null;
+  return <div className="run-actions"><div className="section-label">Approval requests</div>
+    {approvals.map(item=>{const meta=(item.params._meta??{}) as Record<string,unknown>;
+      return <div className="approval-row" key={item.id}>
+        <div><code>{short(item.runId)}</code> · {item.method.includes('mcpServer')?'External tool':
+          item.method.includes('fileChange')?'File change':
+          item.method.includes('permissions')?'Additional access':'Command'}</div>
+        <pre>{[item.params.serverName,meta.tool_name,meta.tool_params?JSON.stringify(meta.tool_params):null,
+          item.params.message,item.params.command,item.params.cwd,item.params.grantRoot,item.params.reason,
+          item.params.permissions?JSON.stringify(item.params.permissions):null]
+          .filter(Boolean).map(String).join('\n')||'Review request'}</pre>
+        <div className="inline"><button onClick={()=>void decideApproval(item.id,'accept')}>Allow once</button>
+          <button onClick={()=>void decideApproval(item.id,'decline')}>Decline</button></div>
+      </div>})}</div>;
 }
 
 function CodePanel() {
-  const diff=useView(v=>v.diff), run=useView(v=>v.run);
+  const diff=useView(v=>v.diff), run=useView(v=>v.run),runId=useView(v=>v.runId);
+  const applyPreview=useView(v=>v.applyPreview),set=useView(v=>v.set);
+  const apply=async()=>{if(!runId||applyPreview?.status!=='ready'||!applyPreview.head||!applyPreview.candidate)return;
+    if(!window.confirm(`Fast-forward the clean primary checkout from ${short(applyPreview.head)} to ${short(applyPreview.candidate)}?\n\n${applyPreview.files??''}`))return;
+    try{await request(`/api/runs/${encodeURIComponent(runId)}/apply`,{method:'POST',body:JSON.stringify({
+      expectedHead:applyPreview.head,expectedCandidate:applyPreview.candidate,confirmation:'APPLY'})});
+      await loadApplyPreview(runId);}catch(error){set({error:String(error)});}};
   return <div className="panel pad">{diff ? <><div className="metric"><span>Commit</span><code>{diff.commit}</code></div>
+    <div className="apply-review"><span>Apply to project checkout</span>
+      {applyPreview?.status==='ready'?<><small>HEAD {short(applyPreview.head)} → candidate {short(applyPreview.candidate)}</small>
+        <button onClick={()=>void apply()}>Apply candidate</button></>:<small>{applyPreview?.reason??
+          (applyPreview?.status==='applied'?'Candidate applied.':'No accepted candidate.')}</small>}</div>
     {diff.truncated && <p className="muted">Diff truncated at 200,000 characters.</p>}
     <pre className="diff">{diff.diff || 'Candidate commit has no textual diff.'}</pre></>:
     <div className="empty">{run?'No candidate diff.':'No run selected.'}</div>}</div>;
@@ -931,12 +936,12 @@ function FilesPanel(){
 
 const panels = { projects: ProjectPanel, conversation: ConversationPanel, runtime: RuntimePanel, graph: GraphPanel,
   events: EventPanel, inspector: InspectorPanel, agents: AgentPanel, resources: ResourcePanel,
-  memory: MemoryPanel, testing: TestingPanel, controls: ControlsPanel, code: CodePanel, files:FilesPanel };
+  memory: MemoryPanel, code: CodePanel, files:FilesPanel };
 const labels: Record<keyof typeof panels,string> = { projects:'Projects', conversation:'Conversation', runtime:'Runtime', graph:'Graph',
   events:'Events', inspector:'Inspector', agents:'Agents', resources:'Resources',
-  memory:'Memory', testing:'Tests', controls:'Controls', code:'Diff',files:'Files' };
-const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v6':
-  wide?'personal-harness-layout-wide-v6':'personal-harness-layout-v6';
+  memory:'Memory', code:'Diff',files:'Files' };
+const layoutKey = (compact:boolean,wide:boolean) => compact?'personal-harness-layout-compact-v7':
+  wide?'personal-harness-layout-wide-v7':'personal-harness-layout-v7';
 export function App() {
   useConnection();
   const [api, setApi] = useState<DockviewApi | null>(null);
@@ -1020,7 +1025,7 @@ export function App() {
     <nav className="toolbar" aria-label="Panels">{(Object.keys(panels) as Array<keyof typeof panels>).map(id=><button key={id}
       className={activePanelId===id?'active':visible.includes(id)?'open':''} aria-label={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`}
       title={`${activePanelId===id?'Close':visible.includes(id)?'Focus':'Open'} ${labels[id]} panel`} onClick={()=>toggle(id)}>
-      {labels[id]}{id==='runtime'&&approvals.length>0&&<span className="approval-count"> {approvals.length}</span>}
+      {labels[id]}{id==='conversation'&&approvals.length>0&&<span className="approval-count"> {approvals.length}</span>}
     </button>)}</nav>
     {error && <div className="error" role="alert">{error}<button onClick={()=>set({error:null})}>Dismiss</button></div>}
     <main><DockviewReact className="dockview-theme-dark" components={panels} onReady={onReady}/></main></div>;

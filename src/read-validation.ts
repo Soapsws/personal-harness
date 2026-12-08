@@ -42,7 +42,7 @@ const handoff=(value:unknown)=>object(value)&&string(value.id)&&string(value.tas
 const finding=(value:unknown)=>object(value)&&string(value.id)&&string(value.taskId)&&
   string(value.status)&&string(value.evidenceJson);
 const test=(value:unknown)=>object(value)&&string(value.id)&&string(value.taskId)&&
-  string(value.outcome)&&string(value.evidenceJson);
+  nullableString(value.candidateCommit)&&string(value.outcome)&&string(value.evidenceJson);
 const energy=(value:unknown)=>object(value)&&string(value.id)&&string(value.taskId)&&
   typeof value.delta==='number'&&string(value.policyVersion)&&string(value.evidenceJson);
 const resource=(value:unknown)=>object(value)&&string(value.at)&&string(value.sampleJson);
